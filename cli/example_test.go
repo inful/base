@@ -1,0 +1,85 @@
+package cli_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+
+	"github.com/inful/base/cli"
+)
+
+// runCmd is one of the commands of the tool in the examples.
+type runCmd struct {
+	Pages int `name:"pages" default:"10"`
+}
+
+func (r *runCmd) Run(ctx context.Context, c *CLI, logger *slog.Logger) error {
+	c.pages = r.Pages
+	return nil
+}
+
+// CLI is the root command of the tool in the examples. It embeds the
+// shared globals, so it has the same flags and the same environment
+// variables as every other tool in the family.
+type CLI struct {
+	cli.Globals
+
+	Config string `name:"config" default:"mytool.yaml"`
+	Run    runCmd `cmd:"" default:"1"`
+
+	pages int
+}
+
+func ExampleParse() {
+	var c CLI
+	var stdout, stderr strings.Builder
+
+	cmd, err := cli.Parse([]string{"--log-level=debug", "run", "--pages=3"}, &c, cli.App{
+		Name:        "mytool",
+		Description: "Do the thing.",
+		EnvPrefix:   "MYTOOL_",
+		Globals:     &c.Globals,
+		// The .env files of the working directory are not wanted here.
+		EnvFiles: []string{},
+		Stdout:   &stdout,
+		Stderr:   &stderr,
+	})
+	if err != nil {
+		fmt.Println("error:", err)
+		return
+	}
+	defer cmd.Stop()
+
+	if err := cmd.Context.Run(&c, cmd.Logger); err != nil {
+		fmt.Println("error:", err)
+		return
+	}
+	fmt.Println("log level:", c.LogLevel)
+	fmt.Println("pages:", c.Run.Pages)
+	// Output:
+	// log level: debug
+	// pages: 3
+}
+
+func ExampleErrorf() {
+	err := cli.Errorf(cli.ExitNotFound, "the merge request %s is gone", "42")
+	fmt.Println(err)
+	fmt.Println(cli.ExitCode(err))
+	// Output:
+	// the merge request 42 is gone
+	// 4
+}
+
+func ExampleExitCode() {
+	fmt.Println(cli.ExitCode(nil))
+	fmt.Println(cli.ExitCode(cli.Errorf(cli.ExitAuth, "the token was refused")))
+	fmt.Println(cli.ExitCode(context.Canceled))
+	fmt.Println(cli.ExitCode(errors.New("something else")))
+	// Output:
+	// 0
+	// 3
+	// 0
+	// 7
+}
