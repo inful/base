@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // Package cli gives every tool in this family the same command-line
 // surface: the same flags, the same environment variables, the same
 // version output, the same exit codes, and the same wiring from a parsed
@@ -83,6 +85,12 @@ type App struct {
 	// EnvFiles are the .env files loaded before the command line is
 	// parsed. A nil list loads .env.local and then .env; an empty list
 	// loads nothing.
+	//
+	// shortcut: the files are read from the working directory and they
+	// can set any variable that is not already set, so a tool started in
+	// a directory it does not trust takes that directory's configuration.
+	// A variable that is already in the environment is never touched, and
+	// a tool that must not read the working directory sets an empty list.
 	EnvFiles []string
 	// Version overrides the package-level Version. An empty value uses it.
 	Version string
@@ -206,11 +214,16 @@ func Parse(args []string, target any, app App) (*Command, error) {
 	parser, err := kong.New(target,
 		kong.Name(app.Name),
 		kong.Description(app.Description),
-		kong.Vars{"prefix": app.EnvPrefix, "version": app.Name + " " + version},
+		kong.Vars{"prefix": app.EnvPrefix, "version": versionLine(app.Name, version)},
 		kong.Writers(stdout, stderr),
 		// kong asks the process to exit when it printed the help or the
 		// version. The request is turned into an error so that the caller
 		// decides what the process does.
+		//
+		// The panic is caught by parseArgs, so it has to happen on the
+		// goroutine that parses. kong calls Exit from a hook, and it does
+		// so on that goroutine today; a kong that exits from another one
+		// would take the process down with it.
 		kong.Exit(func(code int) { panic(exitRequest{code: code}) }),
 		kong.BindTo(ctx, (*context.Context)(nil)),
 	)
@@ -225,19 +238,30 @@ func Parse(args []string, target any, app App) (*Command, error) {
 		if errors.Is(err, ErrExited) {
 			return nil, err
 		}
-		fmt.Fprintf(stderr, "%s: %v\n", app.Name, err)
-		fmt.Fprintf(stderr, "Try '%s --help' for usage.\n", app.Name)
+		_, _ = fmt.Fprintf(stderr, "%s: %v\n", app.Name, err)
+		_, _ = fmt.Fprintf(stderr, "Try '%s --help' for usage.\n", app.Name)
 		return nil, &Error{Code: ExitUsage, Err: err}
 	}
 
 	logger, err := logging.Setup(stderr, app.Globals.LogFormat, app.Globals.LogLevel)
 	if err != nil {
 		stop()
-		fmt.Fprintf(stderr, "%s: %v\n", app.Name, err)
+		_, _ = fmt.Fprintf(stderr, "%s: %v\n", app.Name, err)
 		return nil, &Error{Code: ExitConfig, Err: err}
 	}
 
 	return &Command{Context: kctx, Logger: logger, Ctx: ctx, Stop: stop}, nil
+}
+
+// versionLine is what the --version flag prints.
+//
+// The version is never empty: Parse falls back to the package variable,
+// which defaults to "dev".
+func versionLine(name, version string) string {
+	if name == "" {
+		return version
+	}
+	return name + " " + version
 }
 
 // processContext returns the context the command line is bound to, and the
@@ -310,7 +334,7 @@ func loadEnv(name string, files []string, stderr io.Writer) {
 		// godotenv.Load never overwrites a variable that is already set,
 		// so the order of the calls is the order of precedence.
 		if err := godotenv.Load(f); err != nil && !errors.Is(err, os.ErrNotExist) {
-			fmt.Fprintf(stderr, "%s: %s: %v\n", name, f, err)
+			_, _ = fmt.Fprintf(stderr, "%s: %s: %v\n", name, f, err)
 		}
 	}
 }

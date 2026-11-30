@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // Package lifecycle runs the long-running part of a process: it turns a
 // signal into a context, supervises the pieces of work that run at the
 // same time, and releases them in a defined order when the process is
@@ -94,11 +96,12 @@ type App struct {
 	// Runners are the units of work that run at the same time.
 	Runners []Runner
 	// StopTimeout is how long the runners get to stop on their own after
-	// the cancellation, before they are stopped the hard way. The default
-	// is 10 seconds.
+	// the cancellation, before they are stopped the hard way. It never
+	// goes past the shutdown deadline. The default is 10 seconds.
 	StopTimeout time.Duration
-	// ShutdownTimeout is the deadline for the Stop functions. The default
-	// is 20 seconds.
+	// ShutdownTimeout is the deadline for the whole shutdown: the grace
+	// period, the Stop functions and the last wait all share it, so the
+	// shutdown takes at most this long. The default is 20 seconds.
 	ShutdownTimeout time.Duration
 }
 
@@ -119,6 +122,15 @@ type App struct {
 // whatever they were blocked on. A runner that had to be stopped this way
 // is reported, because a process that could not shut itself down cleanly
 // is not a process that shut down cleanly.
+//
+// The whole shutdown shares one deadline, ShutdownTimeout. The phases do
+// not add up to more than that, so a container that gives the process
+// thirty seconds to stop has room for it. A Stop function that ignores
+// the context it is given holds the shutdown for as long as it likes.
+//
+// The context must be cancellable. Nothing happens until it is done: the
+// runners are asked to stop when the process is interrupted or when one of
+// them fails, and a context that is never cancelled never asks.
 //
 // A cancellation is not a failure: Run returns nil when the context was
 // cancelled. Any other error is returned with the name of the runner that
@@ -165,9 +177,14 @@ func Run(ctx context.Context, app App) error {
 	// would be stopped the hard way ten seconds after it started.
 	<-groupCtx.Done()
 
+	// One deadline for the whole shutdown. The three phases below share
+	// it, so the shutdown takes at most ShutdownTimeout and not three
+	// times that.
+	deadline := time.Now().Add(shutdownTimeout)
+
 	// First phase: the cancellation asks the runners to stop, and they get
 	// a grace period to do it on their own.
-	runErr, stopped := wait(done, stopTimeout)
+	runErr, stopped := wait(done, until(deadline, stopTimeout))
 
 	var forced error
 	if !stopped {
@@ -181,7 +198,7 @@ func Run(ctx context.Context, app App) error {
 	//
 	// The deadline must not come from the context that was just cancelled:
 	// it would have expired before the first call.
-	shutdownCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), shutdownTimeout)
+	shutdownCtx, stop := context.WithDeadline(context.WithoutCancel(ctx), deadline)
 	defer stop()
 
 	stops := make([]func(context.Context) error, 0, len(app.Runners))
@@ -195,7 +212,7 @@ func Run(ctx context.Context, app App) error {
 	if !stopped {
 		// The runners that were stuck had their Stop called; give them the
 		// chance to return now.
-		if err, ok := wait(done, stopTimeout); ok {
+		if err, ok := wait(done, until(deadline, stopTimeout)); ok {
 			runErr = err
 		} else {
 			logger.Error("the runners did not stop even after they were stopped the hard way")
@@ -205,9 +222,32 @@ func Run(ctx context.Context, app App) error {
 	return errors.Join(runErr, stopErr, forced)
 }
 
+// until returns how much of the deadline is left, at most the limit.
+func until(deadline time.Time, limit time.Duration) time.Duration {
+	left := time.Until(deadline)
+	if left <= 0 {
+		return 0
+	}
+	if left < limit {
+		return left
+	}
+	return limit
+}
+
 // wait waits for the runners to return, up to the timeout. It reports
 // whether they returned.
 func wait(done <-chan error, timeout time.Duration) (error, bool) {
+	// The runners may already be done. That is the answer, and it does
+	// not depend on the clock: with no time left the timer and the
+	// runners would race for it.
+	select {
+	case err := <-done:
+		return err, true
+	default:
+	}
+	if timeout <= 0 {
+		return nil, false
+	}
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	select {

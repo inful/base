@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 package lifecycle
 
 import (
@@ -71,6 +73,51 @@ func TestShutdownRunsEveryFunctionAndJoinsTheErrors(t *testing.T) {
 	}
 	if !errors.Is(err, first) || !errors.Is(err, second) {
 		t.Errorf("Shutdown error = %v, want it to carry both errors", err)
+	}
+}
+
+func TestShutdownSkipsAFunctionThatIsNotThere(t *testing.T) {
+	called := false
+	err := Shutdown(context.Background(),
+		nil,
+		func(context.Context) error { called = true; return nil },
+	)
+	if err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+	if !called {
+		t.Error("the function that was there was not called")
+	}
+}
+
+// TestRunStopsWhenTheDeadlineIsSpent covers the shutdown when there is no
+// time left for the grace period or for the last wait.
+func TestRunStopsWhenTheDeadlineIsSpent(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	release := make(chan struct{})
+	defer close(release)
+	started := make(chan struct{})
+	go func() {
+		<-started
+		cancel()
+	}()
+
+	err := Run(ctx, App{
+		StopTimeout:     time.Millisecond,
+		ShutdownTimeout: time.Millisecond,
+		Runners: []Runner{{
+			Name: "stuck",
+			Run: func(context.Context) error {
+				close(started)
+				<-release
+				return nil
+			},
+		}},
+	})
+	if err == nil {
+		t.Error("Run = nil, want it to report the runner that did not stop")
 	}
 }
 
@@ -262,6 +309,68 @@ func TestRunStopsARunnerThatIgnoresItsContext(t *testing.T) {
 	case <-stopped:
 	case <-time.After(2 * time.Second):
 		t.Fatal("the runner was not stopped")
+	}
+}
+
+// TestRunNeedsACancellableContext pins the rule in the doc of Run: the
+// runners are asked to stop when the context is done, so a context that
+// is never done never asks them, and the phase that stops the hard way
+// is never reached.
+func TestRunNeedsACancellableContext(t *testing.T) {
+	release := make(chan struct{})
+	defer close(release)
+
+	done := make(chan error, 1)
+	go func() {
+		done <- Run(context.Background(), App{
+			StopTimeout: 10 * time.Millisecond,
+			Runners: []Runner{{
+				Name: "stuck",
+				Run:  func(context.Context) error { <-release; return nil },
+			}},
+		})
+	}()
+
+	select {
+	case <-done:
+		t.Fatal("Run returned even though the context was never cancelled")
+	case <-time.After(200 * time.Millisecond):
+		// The runner is still running, as the doc says.
+	}
+}
+
+// TestRunReportsARunnerThatDoesNotStopEvenAfterTheHardStop covers the
+// last branch of the shutdown: the Stop function was called and the
+// runner still did not return.
+func TestRunReportsARunnerThatDoesNotStopEvenAfterTheHardStop(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	started := make(chan struct{})
+	go func() {
+		<-started
+		cancel()
+	}()
+
+	release := make(chan struct{})
+	defer close(release)
+
+	err := Run(ctx, App{
+		StopTimeout:     20 * time.Millisecond,
+		ShutdownTimeout: 50 * time.Millisecond,
+		Runners: []Runner{{
+			Name: "stuck",
+			Run: func(context.Context) error {
+				close(started)
+				<-release
+				return nil
+			},
+			// The Stop function does not unblock the runner.
+			Stop: func(context.Context) error { return nil },
+		}},
+	})
+	if err == nil {
+		t.Error("Run = nil, want it to report the runner that did not stop")
 	}
 }
 

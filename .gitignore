@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Go build output
+/bin/
+/dist/
+
+# Test and coverage output
+*.out
+*.test
+
+# Editor and OS
+.DS_Store
+.idea/
+.vscode/

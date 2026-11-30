@@ -1,0 +1,86 @@
+# Architecture
+
+The decisions behind the shape of `base`, and why they were made. The
+`README` says what the packages do; this says why they are like that.
+
+## What this is for
+
+Every Go project in this family used to carry its own copy of the logger,
+the signal handling, the supervision of the background work, the command
+line and the HTTP server. The copies drifted: five different logger
+setups, ten copies of `signal.NotifyContext`, three shutdown strategies,
+three HTTP stacks and five different kong parser constructions.
+
+`base` is the one place that decides. The point is not to be clever, it is
+to be the same everywhere: a log query written for one tool has to work
+for all of them, and the exit code of a tool has to mean the same thing in
+every tool.
+
+## The decisions
+
+| Decision | Choice | Why |
+|---|---|---|
+| Shape | A kit of small packages **plus** one `Run` helper | A one-shot CLI needs the logger and the command line; a server needs the supervision as well. Neither should have to drag in the other. |
+| Packages | `logging`, `lifecycle`, `cli`, `httpserver` | One concern each. `logging` and `httpserver` depend on nothing outside the standard library, so a pure library project can take `logging` without pulling slog into its dependency graph. |
+| Logging library | The standard `log/slog` | It is already what every project uses. There is no logrus or zap anywhere in the family. |
+| Router | None — `httpserver` takes an `http.Handler` | One project uses chi, two use `net/http`. A library that picks the router picks a fight with the project. |
+| An unknown log format or level | An **error**, not a silent fallback | A typo in `LOG_FORMAT` must not quietly change the shape of a running service's output. An empty value is not a wrong value: it means `text` and `info`. |
+| The exit codes | The table `mreview` and `repo-mr-file` already agreed on | Two projects in the family had already converged on the same numbers. `base` keeps them and adds `1 = usage`. |
+| The environment variables | The same flag names everywhere, `<APP>_`-prefixed variable names | The flag names are the same, so the help is the same. The variables carry the prefix, so two tools in the same environment do not fight over `LOG_LEVEL`. |
+| The `.env` files | Loaded by default, `.env.local` then `.env` | The process environment always wins, so an exported variable is never overwritten. A tool that must not read its working directory sets an empty list. |
+| The signal handling | `lifecycle.SignalContext` and `cli` both offer it | One function that says "SIGINT and SIGTERM stop the process", so no tool can get it wrong. |
+| The process context | The application owns it (`cli.App.Parent`) | A tool embedded in another program, or a tool that handles a signal itself, needs to hand the context over. The default is the standard of the family. |
+| A goroutine that ignores its context | It is stopped by closing what it is blocked on | A goroutine cannot be killed. The `Stop` function of a runner closes the listener, the channel or the select that the runner is blocked on, and that is what ends it. |
+
+## The two-phase shutdown
+
+`lifecycle.Run` stops a service in two phases, because a goroutine cannot
+be killed and a context is advisory.
+
+1. **Ask.** The cancellation asks the runners to stop. They get
+   `StopTimeout` to do it on their own. The grace period starts when the
+   runners are asked to stop — when the process is interrupted, when a
+   runner fails, or when they all finish — and not when `Run` is called,
+   or a service that runs for days would be stopped the hard way ten
+   seconds after it started.
+2. **Force.** Every `Stop` function is called, in the reverse of the order
+   the runners are listed in. For a runner that ignored its context this
+   is what unblocks it; for a runner that stopped on its own this is what
+   releases what it holds. `Stop` is therefore always called, and it must
+   be safe to call while `Run` is still executing.
+
+The whole shutdown shares **one** deadline, `ShutdownTimeout`. The phases
+do not add up to more than that, so a container that gives the process
+thirty seconds to stop has room for it.
+
+A runner that had to be stopped the hard way is reported: a process that
+could not shut itself down cleanly did not shut down cleanly.
+
+## What is deliberately not here
+
+- **A retry helper.** Five projects have near-identical backoff code
+  (~790 lines between them). It is the biggest duplication outside the
+  logger and it belongs here, but it has no user in this repository yet.
+- **Metrics and NATS.** One project uses each. A wrapper around one
+  implementation is not a shared library.
+- **A `version` variable per project.** `cli.Version` is set at build time
+  with the same `-X` path for every tool, so the release pipeline needs no
+  per-tool override.
+- **A `Logger` interface for library authors.** The projects that are
+  libraries rather than binaries have their own, and `*slog.Logger`
+  satisfies it already.
+
+## The known limits
+
+Every one of these is a decision, not an oversight.
+
+- `shortcut:` the `.env` files are read from the working directory and
+  they can set any variable that is not already set. A tool that must not
+  read its working directory sets `App.EnvFiles` to an empty list.
+- The version flag prints the version of `base`, not of the tool that uses
+  it, unless the tool sets `cli.App.Version`.
+- `lifecycle.Run` needs a context that can be cancelled. Nothing happens
+  until it is done: a context that is never cancelled never asks the
+  runners to stop.
+- A `Stop` function that panics ends the shutdown: the ones after it are
+  not called.

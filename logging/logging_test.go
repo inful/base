@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 package logging
 
 import (
@@ -169,6 +171,9 @@ func TestRedactURL(t *testing.T) {
 		{in: "https://example.com/repo.git", want: "https://example.com/repo.git"},
 		{in: "https://user:token@example.com/repo.git", want: "https://example.com/repo.git"},
 		{in: "https://token@example.com/repo.git", want: "https://example.com/repo.git"},
+		// A token is often in the query or in the fragment.
+		{in: "https://example.com/api?access_token=SECRET", want: "https://example.com/api"},
+		{in: "https://example.com/callback#token=SECRET", want: "https://example.com/callback"},
 		{in: "not a url at all", want: "not a url at all"},
 	}
 
@@ -176,5 +181,40 @@ func TestRedactURL(t *testing.T) {
 		if got := RedactURL(c.in); got != c.want {
 			t.Errorf("RedactURL(%q) = %q, want %q", c.in, got, c.want)
 		}
+	}
+}
+
+func TestSetupRejectsAnUnknownFormat(t *testing.T) {
+	var buf bytes.Buffer
+	logger, err := Setup(&buf, "yaml", "info")
+	if err == nil {
+		t.Fatal("Setup accepted an unknown format")
+	}
+	if logger != nil {
+		t.Errorf("Setup returned a logger: %v", logger)
+	}
+}
+
+func TestTheErrorLevelIsWritten(t *testing.T) {
+	var buf bytes.Buffer
+	logger, err := New(&buf, "text", "error")
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	logger.Warn("this one is below the level")
+	logger.Error("this one is not")
+	if !strings.Contains(buf.String(), "this one is not") {
+		t.Errorf("log = %q, want the error event", buf.String())
+	}
+	if strings.Contains(buf.String(), "below the level") {
+		t.Errorf("log = %q, want the warn event dropped", buf.String())
+	}
+}
+
+func TestRedactURLKeepsAURLItCannotParse(t *testing.T) {
+	// A control character is not allowed in a URL.
+	in := "http://exa\x7fmple.com/repo.git"
+	if got := RedactURL(in); got != in {
+		t.Errorf("RedactURL(%q) = %q, want it unchanged", in, got)
 	}
 }

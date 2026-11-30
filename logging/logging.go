@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // Package logging builds the logger that every tool in this family writes
 // to, and fixes the names of the fields that go into it.
 //
@@ -144,13 +146,24 @@ func Error(err error) slog.Attr {
 // RedactURL removes the credentials from a URL. A URL that cannot be parsed
 // is returned as it is.
 //
+// The credentials are the userinfo, and the query string and the fragment
+// are dropped: a token is often in one of them, and a log line does not
+// need them.
+//
 // A repository URL is the one field where an operator puts a token, and a
 // log line ends up in a log collector and in the answer of an MCP server.
 func RedactURL(u string) string {
 	parsed, err := url.Parse(u)
-	if err != nil || parsed.User == nil {
+	if err != nil {
+		return u
+	}
+	if parsed.User == nil && parsed.RawQuery == "" && parsed.Fragment == "" {
+		// Nothing to take out, and rebuilding the URL would escape the
+		// parts of it that are not a valid URL.
 		return u
 	}
 	parsed.User = nil
+	parsed.RawQuery = ""
+	parsed.Fragment = ""
 	return parsed.String()
 }

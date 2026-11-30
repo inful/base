@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 package cli
 
 import (
@@ -396,6 +398,190 @@ func TestStopDoesNotTouchTheContextOfTheApplication(t *testing.T) {
 	}
 	if cmd.Ctx.Err() == nil {
 		t.Error("the context of the command is still alive")
+	}
+}
+
+// TestParseReportsAGlobalsThatIsMissing checks the one thing Parse cannot
+// do without: it needs the place to put the parsed logging options.
+func TestParseReportsAGlobalsThatIsMissing(t *testing.T) {
+	var c testCLI
+	var stdout, stderr strings.Builder
+	_, err := Parse(nil, &c, App{
+		Name:   "testtool",
+		Stdout: &stdout,
+		Stderr: &stderr,
+	})
+	if err == nil {
+		t.Fatal("Parse accepted a command line without the globals")
+	}
+	if got := ExitCode(err); got != ExitInternal {
+		t.Errorf("exit code = %d, want %d", got, ExitInternal)
+	}
+}
+
+// TestParseReportsAnInvalidLogLevel covers the branch where the level that
+// reaches the logger is not one the logger understands. It happens when
+// the two lists of levels drift apart: kong accepts a value that the
+// logger does not.
+func TestParseReportsAnInvalidLogLevel(t *testing.T) {
+	// A command line without the globals: kong never fills them, so the
+	// level stays what the application put there.
+	var c struct {
+		Version VersionFlag `name:"version"`
+	}
+	globals := &Globals{LogLevel: "verbose", LogFormat: "text"}
+
+	var stdout, stderr strings.Builder
+	_, err := Parse(nil, &c, App{
+		Name:    "testtool",
+		Globals: globals,
+		Stdout:  &stdout,
+		Stderr:  &stderr,
+	})
+	if err == nil {
+		t.Fatal("Parse accepted a log level the logger does not know")
+	}
+	if got := ExitCode(err); got != ExitConfig {
+		t.Errorf("exit code = %d, want %d", got, ExitConfig)
+	}
+	if !strings.Contains(stderr.String(), "level must be one of") {
+		t.Errorf("stderr = %q, want it to name the levels", stderr.String())
+	}
+}
+
+// TestParseReportsAnEnvFileThatCannotBeRead covers the branch where a .env
+// file is there but cannot be parsed.
+func TestParseReportsAnEnvFileThatCannotBeRead(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte("this is not a variable\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var c testCLI
+	var stdout, stderr strings.Builder
+	cmd, err := Parse(nil, &c, App{
+		Name:    "testtool",
+		Globals: &c.Globals,
+		Stdout:  &stdout,
+		Stderr:  &stderr,
+	})
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	defer cmd.Stop()
+
+	if !strings.Contains(stderr.String(), ".env") {
+		t.Errorf("stderr = %q, want it to name the file", stderr.String())
+	}
+}
+
+// TestTheVersionLineHasNoStraySpaces covers the --version output when the
+// application leaves out the name or the version.
+func TestTheVersionLineHasNoStraySpaces(t *testing.T) {
+	cases := []struct {
+		name    string
+		app     string
+		version string
+		want    string
+	}{
+		{name: "both", app: "testtool", version: "v1.2.3", want: "testtool v1.2.3"},
+		{name: "no name", app: "", version: "v1.2.3", want: "v1.2.3"},
+		{name: "no version", app: "testtool", version: "", want: "testtool " + Version},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var cli testCLI
+			var stdout, stderr strings.Builder
+			_, err := Parse([]string{"--version"}, &cli, App{
+				Name:    c.app,
+				Version: c.version,
+				Globals: &cli.Globals,
+				Stdout:  &stdout,
+				Stderr:  &stderr,
+			})
+			if err == nil {
+				t.Fatal("Parse returned no error after the version was printed")
+			}
+			if got := strings.TrimSpace(stdout.String()); got != c.want {
+				t.Errorf("version = %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+// TestParseReportsATargetThatIsNotACommandLine covers the branch where the
+// target is not something kong can parse into.
+func TestParseReportsATargetThatIsNotACommandLine(t *testing.T) {
+	var stdout, stderr strings.Builder
+	_, err := Parse(nil, "not a command line", App{
+		Name:    "testtool",
+		Globals: &Globals{},
+		Stdout:  &stdout,
+		Stderr:  &stderr,
+	})
+	if err == nil {
+		t.Fatal("Parse accepted a target that is not a command line")
+	}
+	if got := ExitCode(err); got != ExitInternal {
+		t.Errorf("exit code = %d, want %d", got, ExitInternal)
+	}
+}
+
+// TestParseWritesToTheStandardStreamsWhenItIsGivenNone covers the
+// defaults for the two streams.
+func TestParseWritesToTheStandardStreamsWhenItIsGivenNone(t *testing.T) {
+	var c testCLI
+	cmd, err := Parse(nil, &c, App{
+		Name:    "testtool",
+		Globals: &c.Globals,
+	})
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	defer cmd.Stop()
+}
+
+// panicCLI is a command line whose hook explodes.
+type panicCLI struct {
+	Globals
+}
+
+func (c *panicCLI) AfterApply() error {
+	panic("the application exploded")
+}
+
+// TestParseLetsAPanicOfTheApplicationThrough makes sure that the panic
+// that catches kong's request to exit does not swallow a panic of the
+// application.
+func TestParseLetsAPanicOfTheApplicationThrough(t *testing.T) {
+	defer func() {
+		r := recover()
+		if r == nil {
+			t.Fatal("the panic of the application was swallowed")
+		}
+	}()
+
+	var c panicCLI
+	var stdout, stderr strings.Builder
+	_, _ = Parse(nil, &c, App{
+		Name:    "testtool",
+		Globals: &c.Globals,
+		Stdout:  &stdout,
+		Stderr:  &stderr,
+	})
+}
+
+// TestAnErrorWithoutACauseStillHasAMessage covers the error type when it
+// is built without a cause.
+func TestAnErrorWithoutACauseStillHasAMessage(t *testing.T) {
+	err := &Error{Code: ExitConfig}
+	if err.Error() == "" {
+		t.Error("the error has no message")
+	}
+	if got := ExitCode(err); got != ExitConfig {
+		t.Errorf("exit code = %d, want %d", got, ExitConfig)
 	}
 }
 

@@ -8,6 +8,8 @@ copies drifted — five different logger setups, ten copies of the signal
 handling, three shutdown strategies, three HTTP stacks, and five different
 kong parser constructions. `base` is the one place that decides.
 
+Why it is shaped this way is in [ARCHITECTURE.md](ARCHITECTURE.md).
+
 ## Packages
 
 | Package | What it does | Dependencies |
@@ -37,6 +39,11 @@ Env      $<APP>_LOG_LEVEL      same values as --log-level
          $<APP>_CONFIG         app-specific config path (convention)
 
 Order    flag > environment > .env.local > .env > default
+
+         The .env files are read from the working directory, and they
+         can set any variable that is not already set. A tool that must
+         not read its working directory sets App.EnvFiles to an empty
+         list.
 
 Exit     0  success
          1  the command line could not be parsed
