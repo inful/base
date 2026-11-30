@@ -168,6 +168,8 @@ A long-running service adds `lifecycle`:
 		Logger: cmd.Logger,
 		Runners: []lifecycle.Runner{
 			{Name: "worker", Run: worker.Run, Stop: worker.Close},
+			// The server of the application plugs in the same way: its
+			// Stop closes the listener it is blocked on.
 			{Name: "http", Run: srv.Run, Stop: srv.Shutdown},
 		},
 	})
