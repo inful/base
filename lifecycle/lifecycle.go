@@ -24,6 +24,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"slices"
 	"syscall"
 	"time"
 
@@ -34,7 +35,8 @@ const (
 	// defaultStopTimeout is how long the runners get to stop on their own
 	// after the cancellation.
 	defaultStopTimeout = 10 * time.Second
-	// defaultShutdownTimeout is the deadline for the Stop functions.
+	// defaultShutdownTimeout is the deadline for the whole shutdown: the
+	// grace period, the Stop functions and the last wait all share it.
 	defaultShutdownTimeout = 20 * time.Second
 )
 
@@ -58,11 +60,11 @@ func SignalContext(parent context.Context) (context.Context, context.CancelFunc)
 // cancelled: a cancelled context has no time left in it.
 func shutdown(ctx context.Context, fns ...func(context.Context) error) error {
 	var errs []error
-	for i := len(fns) - 1; i >= 0; i-- {
-		if fns[i] == nil {
+	for _, fn := range slices.Backward(fns) {
+		if fn == nil {
 			continue
 		}
-		if err := fns[i](ctx); err != nil {
+		if err := fn(ctx); err != nil {
 			errs = append(errs, err)
 		}
 	}

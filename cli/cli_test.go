@@ -689,6 +689,26 @@ func TestParseReportsGlobalsThatAreNotInTheCommandLine(t *testing.T) {
 	}
 }
 
+// TestTheReadmeHasTheSameList holds the standard in the README to the
+// list the logger has. The README is the document every tool copies its
+// own help text from, so a list that drifts there drifts into all of
+// them.
+func TestTheReadmeHasTheSameList(t *testing.T) {
+	readme, err := os.ReadFile(filepath.Join("..", "README.md"))
+	if err != nil {
+		t.Fatalf("cannot read the README: %v", err)
+	}
+	text := string(readme)
+
+	for _, list := range []string{logging.Levels, logging.Formats} {
+		// The README writes the values with a bar between them.
+		want := strings.ReplaceAll(list, ", ", "|")
+		if !strings.Contains(text, want) {
+			t.Errorf("the README does not have the list %q", want)
+		}
+	}
+}
+
 func TestExitCode(t *testing.T) {
 	cases := []struct {
 		name string

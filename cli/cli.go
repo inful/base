@@ -206,10 +206,7 @@ func Parse(args []string, target any, app App) (*Command, error) {
 	if app.Globals == nil {
 		return nil, &Error{Code: ExitInternal, Err: errors.New("cli: App.Globals is required")}
 	}
-	stderr := app.Stderr
-	if stderr == nil {
-		stderr = os.Stderr
-	}
+	_, stderr := app.streams()
 
 	// The .env files are loaded before the command line is parsed, so a
 	// value in a file is a default that a flag can still override.
@@ -258,19 +255,27 @@ func Parse(args []string, target any, app App) (*Command, error) {
 	return &Command{Context: kctx, Logger: logger, Ctx: ctx, Stop: stop}, nil
 }
 
-// newParser builds the kong parser for the command line.
-//
-// The list of levels and formats it accepts is the one the logger has, so
-// the two cannot drift apart.
-func newParser(target any, app App, ctx context.Context) (*kong.Kong, error) {
-	stdout := app.Stdout
+// streams returns the two streams of the application, with the defaults
+// filled in.
+func (a App) streams() (stdout, stderr io.Writer) {
+	stdout = a.Stdout
 	if stdout == nil {
 		stdout = os.Stdout
 	}
-	stderr := app.Stderr
+	stderr = a.Stderr
 	if stderr == nil {
 		stderr = os.Stderr
 	}
+	return stdout, stderr
+}
+
+// newParser builds the kong parser for the command line.
+//
+// The list of levels and formats it accepts is in the tag of the field,
+// and a test holds it to the list the logger has, so the two cannot
+// drift apart.
+func newParser(target any, app App, ctx context.Context) (*kong.Kong, error) {
+	stdout, stderr := app.streams()
 	v := app.Version
 	if v == "" {
 		v = Version

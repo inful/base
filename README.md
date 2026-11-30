@@ -52,6 +52,8 @@ Exit     0  success
          6  a retryable failure that stayed retryable
          7  anything else
          Ctrl+C is a clean exit: 0
+         A tool returns one with cli.Errorf(cli.ExitAuth, "…"), and the
+         process exits with that code.
 
 Errors   <name>: <error>
          Try '<name> --help' for usage.
@@ -91,6 +93,18 @@ logger.Info("request",
 
 `logging.RedactURL` strips the credentials from a URL before it reaches a
 log line.
+
+The command line is not the only place a level comes from. A tool that
+reads one from a configuration file checks it with `logging.ParseLevel` and
+`logging.ParseFormat`, which refuse a value they do not know:
+
+```go
+level, err := logging.ParseLevel(cfg.Log.Level)
+if err != nil {
+    return fmt.Errorf("the log level in the configuration: %w", err)
+}
+logger := logging.New(os.Stderr, string(format), string(level))
+```
 
 ## lifecycle
 
