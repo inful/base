@@ -164,15 +164,6 @@ func Run(ctx context.Context, app App) error {
 		})
 	}
 
-	stopTimeout := app.StopTimeout
-	if stopTimeout <= 0 {
-		stopTimeout = defaultStopTimeout
-	}
-	shutdownTimeout := app.ShutdownTimeout
-	if shutdownTimeout <= 0 {
-		shutdownTimeout = defaultShutdownTimeout
-	}
-
 	done := make(chan error, 1)
 	go func() { done <- group.Wait() }()
 
@@ -182,9 +173,28 @@ func Run(ctx context.Context, app App) error {
 	// would be stopped the hard way ten seconds after it started.
 	<-groupCtx.Done()
 
-	// One deadline for the whole shutdown. The three phases below share
-	// it, so the shutdown takes at most ShutdownTimeout and not three
-	// times that.
+	return shutdownRunners(ctx, app, logger, done)
+}
+
+// shutdownRunners stops the runners and releases what they hold.
+//
+// It is in two phases. The cancellation asks the runners to stop, and
+// they get a grace period to do it on their own. The ones that did not are
+// stopped the hard way: their Stop function is called, which closes
+// whatever they were blocked on.
+//
+// The whole shutdown shares one deadline. The phases do not add up to more
+// than that.
+func shutdownRunners(ctx context.Context, app App, logger *slog.Logger, done <-chan error) error {
+	stopTimeout := app.StopTimeout
+	if stopTimeout <= 0 {
+		stopTimeout = defaultStopTimeout
+	}
+	shutdownTimeout := app.ShutdownTimeout
+	if shutdownTimeout <= 0 {
+		shutdownTimeout = defaultShutdownTimeout
+	}
+
 	deadline := time.Now().Add(shutdownTimeout)
 
 	// First phase: the cancellation asks the runners to stop, and they get

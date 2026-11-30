@@ -43,6 +43,9 @@ const (
 //
 // An unknown value is an error: a typo in a log format must not silently
 // change the shape of the output of a running service.
+//
+// It is for the caller that reads a format from somewhere the command line
+// does not reach: a configuration file, for instance.
 func ParseFormat(s string) (Format, error) {
 	switch strings.ToLower(strings.TrimSpace(s)) {
 	case "", string(FormatText):
@@ -57,6 +60,9 @@ func ParseFormat(s string) (Format, error) {
 // ParseLevel maps s to a Level. The empty string is LevelInfo.
 //
 // "warning" is accepted as a spelling of "warn".
+//
+// It is for the caller that reads a level from somewhere the command line
+// does not reach: a configuration file, for instance.
 func ParseLevel(s string) (Level, error) {
 	switch strings.ToLower(strings.TrimSpace(s)) {
 	case "", string(LevelInfo):

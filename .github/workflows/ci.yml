@@ -15,6 +15,13 @@ on:
 permissions:
   contents: read
 
+# Serialize per branch, so two pushes to main do not race on the caches
+# and a push does not run the suite a second time for the pull request
+# it opens.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     name: test
@@ -30,15 +37,15 @@ jobs:
 
       - name: Check the licence headers
         run: |
-          missing=$(grep -L "SPDX-License-Identifier" $(find . -name '*.go' -not -path './.git/*'))
+          # grep -L exits 1 when every file has the header, and that
+          # would end the step under `set -e`. The exit code is not the
+          # answer here; the list is.
+          missing=$(grep -L "SPDX-License-Identifier" $(find . -name '*.go' -not -path './.git/*') || true)
           if [ -n "$missing" ]; then
             echo "these files have no licence header:"
             echo "$missing"
             exit 1
           fi
-
-      - name: Run go vet
-        run: go vet ./...
 
       - name: Run tests
         run: go test ./...
@@ -50,5 +57,6 @@ jobs:
         uses: golangci/golangci-lint-action@v7
         with:
           # The version the family develops with: docbuilder pins the
-          # same one in its mise.toml.
+          # same one in its mise.toml. The linter runs govet as well, so
+          # there is no separate go vet step.
           version: v2.14.0

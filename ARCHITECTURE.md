@@ -21,9 +21,9 @@ every tool.
 | Decision | Choice | Why |
 |---|---|---|
 | Shape | A kit of small packages **plus** one `Run` helper | A one-shot CLI needs the logger and the command line; a server needs the supervision as well. Neither should have to drag in the other. |
-| Packages | `logging`, `lifecycle`, `cli`, `httpserver` | One concern each. `logging` and `httpserver` depend on nothing outside the standard library, so a pure library project can take `logging` without pulling slog into its dependency graph. |
+| Packages | `logging`, `lifecycle`, `cli` | One concern each. `logging` depends on nothing outside the standard library, so a pure library project can take it without pulling slog into its dependency graph. |
 | Logging library | The standard `log/slog` | It is already what every project uses. There is no logrus or zap anywhere in the family. |
-| Router | None — `httpserver` takes an `http.Handler` | One project uses chi, two use `net/http`. A library that picks the router picks a fight with the project. |
+| Router | None — an HTTP server takes an `http.Handler` | One project uses chi, two use `net/http`. A library that picks the router picks a fight with the project. |
 | An unknown log format or level | An **error**, not a silent fallback | A typo in `LOG_FORMAT` must not quietly change the shape of a running service's output. An empty value is not a wrong value: it means `text` and `info`. |
 | The exit codes | The table `mreview` and `repo-mr-file` already agreed on | Two projects in the family had already converged on the same numbers. `base` keeps them and adds `1 = usage`. |
 | The environment variables | The same flag names everywhere, `<APP>_`-prefixed variable names | The flag names are the same, so the help is the same. The variables carry the prefix, so two tools in the same environment do not fight over `LOG_LEVEL`. |
@@ -53,8 +53,10 @@ The whole shutdown shares **one** deadline, `ShutdownTimeout`. The phases
 do not add up to more than that, so a container that gives the process
 thirty seconds to stop has room for it.
 
-A runner that had to be stopped the hard way is reported: a process that
-could not shut itself down cleanly did not shut down cleanly.
+A runner that the hard stop released is a clean shutdown: the hard stop is
+the designed way to end a runner that ignored its context, so using it is
+not a failure. A runner that did not stop even after it is reported, and
+the process exits non-zero.
 
 ## What is deliberately not here
 
@@ -87,3 +89,10 @@ Every one of these is a decision, not an oversight.
   runners to stop.
 - A `Stop` function that panics ends the shutdown: the ones after it are
   not called.
+- A `Stop` function that ignores the context it is given holds the
+  shutdown for as long as it likes. The deadline only helps the ones that
+  honour it, and `http.Server.Shutdown` does.
+- The goroutine that waits for the runners stays for as long as they do,
+  so a runner that never stops leaves it behind. That is harmless for a
+  tool that exits, and a leak for a long-lived process that restarts a
+  runner.

@@ -9,12 +9,14 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/inful/base/lifecycle"
+	"github.com/inful/base/logging"
 )
 
 type testRunCmd struct {
@@ -589,6 +591,88 @@ func TestAnErrorWithoutACauseStillHasAMessage(t *testing.T) {
 	}
 	if got := ExitCode(err); got != ExitConfig {
 		t.Errorf("exit code = %d, want %d", got, ExitConfig)
+	}
+}
+
+// TestTheEnumAndTheLevelsAgree pins the list of levels and formats the
+// command line accepts to the list the logger understands.
+//
+// The two lists live in different places: the enum is in the tag of the
+// field, and the logger has its own. If they drift, the command line
+// accepts a value the logger refuses, and the tool fails with a message
+// about a value it just took.
+func TestTheEnumAndTheLevelsAgree(t *testing.T) {
+	typ := reflect.TypeOf(Globals{})
+
+	for field, parse := range map[string]func(string) error{
+		"LogLevel": func(s string) error {
+			_, err := logging.ParseLevel(s)
+			return err
+		},
+		"LogFormat": func(s string) error {
+			_, err := logging.ParseFormat(s)
+			return err
+		},
+	} {
+		t.Run(field, func(t *testing.T) {
+			f, ok := typ.FieldByName(field)
+			if !ok {
+				t.Fatalf("the struct has no field %s", field)
+			}
+			for _, value := range enumValues(t, f.Tag.Get("kong")) {
+				if err := parse(value); err != nil {
+					t.Errorf("the command line accepts %q but the logger does not: %v", value, err)
+				}
+			}
+		})
+	}
+}
+
+// enumValues reads the values of an enum='a,b,c' tag.
+func enumValues(t *testing.T, tag string) []string {
+	t.Helper()
+	const prefix = "enum='"
+	start := strings.Index(tag, prefix)
+	if start == -1 {
+		t.Fatalf("the tag %q has no enum", tag)
+	}
+	rest := tag[start+len(prefix):]
+	end := strings.Index(rest, "'")
+	if end == -1 {
+		t.Fatalf("the tag %q has no closed enum", tag)
+	}
+	return strings.Split(rest[:end], ",")
+}
+
+// TestParseReportsGlobalsThatAreNotInTheCommandLine covers the case
+// where the globals are in a subcommand: kong fills that copy, the
+// logger is built from the other one, and the logging options would be
+// ignored without a word.
+func TestParseReportsGlobalsThatAreNotInTheCommandLine(t *testing.T) {
+	type subCmd struct {
+		Globals
+	}
+	var c struct {
+		Config string `name:"config"`
+		Run    subCmd `cmd:"" default:"1"`
+	}
+
+	globals := &Globals{}
+	var stdout, stderr strings.Builder
+	_, err := Parse([]string{"run", "--log-level=debug"}, &c, App{
+		Name:    "testtool",
+		Globals: globals,
+		Stdout:  &stdout,
+		Stderr:  &stderr,
+	})
+	if err == nil {
+		t.Fatal("Parse accepted globals that are not in the command line")
+	}
+	if got := ExitCode(err); got != ExitConfig {
+		t.Errorf("exit code = %d, want %d", got, ExitConfig)
+	}
+	if !strings.Contains(stderr.String(), "embed cli.Globals in the root command struct") {
+		t.Errorf("stderr = %q, want it to say what is wrong", stderr.String())
 	}
 }
 

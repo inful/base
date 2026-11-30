@@ -70,7 +70,12 @@ type App struct {
 	// the bare $LOG_LEVEL.
 	EnvPrefix string
 	// Globals receives the parsed logging options. It must be the address
-	// of the Globals field embedded in the target struct.
+	// of the Globals field embedded in the root command struct.
+	//
+	// It has to be the root: kong fills the copy that is in the struct it
+	// parses, and a copy in a subcommand is filled instead of this one.
+	// Parse notices that and says so, because otherwise the logging
+	// options are ignored without a word.
 	Globals *Globals
 	// Parent is the context the command line is bound to.
 	//
@@ -113,6 +118,8 @@ type Command struct {
 	// Stop cancels Ctx. When Parse created the context, it also releases
 	// the signal handler. It never cancels the context the application
 	// supplied: that one belongs to the application.
+	//
+	// Call it with defer.
 	Stop context.CancelFunc
 }
 
@@ -171,6 +178,10 @@ func ExitCode(err error) int {
 // errExited is returned by Parse when the help or the version was printed
 // and the process was asked to exit. The exit code is ExitOK.
 var errExited = errors.New("cli: the command line asked to exit")
+
+// errGlobalsNotFound is the error Parse returns when the globals it was
+// given are not the ones in the command line.
+var errGlobalsNotFound = errors.New("cli: the globals are not in the command line: embed cli.Globals in the root command struct")
 
 // Parse parses args into target and returns the ready-to-run command.
 //
@@ -245,6 +256,16 @@ func Parse(args []string, target any, app App) (*Command, error) {
 		_, _ = fmt.Fprintf(stderr, "%s: %v\n", app.Name, err)
 		_, _ = fmt.Fprintf(stderr, "Try '%s --help' for usage.\n", app.Name)
 		return nil, &Error{Code: ExitUsage, Err: err}
+	}
+
+	// kong writes the defaults into the globals it finds, so an empty
+	// level means it did not find them: the application gave Parse a copy
+	// that is not the one in the command line. The logging options would
+	// be ignored without a word.
+	if app.Globals.LogLevel == "" {
+		stop()
+		_, _ = fmt.Fprintf(stderr, "%s: %s\n", app.Name, errGlobalsNotFound)
+		return nil, &Error{Code: ExitConfig, Err: errGlobalsNotFound}
 	}
 
 	logger, err := logging.Setup(stderr, app.Globals.LogFormat, app.Globals.LogLevel)

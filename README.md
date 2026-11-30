@@ -141,79 +141,69 @@ put what has to die first at the end of the list.
 
 ## Composing them
 
-A one-shot tool needs `cli` and `logging`:
+Every tool parses its command line the same way:
 
 ```go
-func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+cmd, err := cli.Parse(args, &c, cli.App{
+    Name:        "mytool",
+    Description: "Do the thing.",
+    EnvPrefix:   "MYTOOL_",
+    Globals:     &c.Globals,
+    Stdout:      stdout,
+    Stderr:      stderr,
+})
+if err != nil {
+    return cli.ExitCode(err) // Parse printed the reason
 }
+defer cmd.Stop()
+```
 
-func run(args []string, stdout, stderr io.Writer) int {
-	var c CLI
+A one-shot tool runs the command and exits with a code from the table
+above:
 
-	cmd, err := cli.Parse(args, &c, cli.App{
-		Name:        "mytool",
-		Description: "Do the thing.",
-		EnvPrefix:   "MYTOOL_",
-		Globals:     &c.Globals,
-		Stdout:      stdout,
-		Stderr:      stderr,
-	})
-	if err != nil {
-		return cli.ExitCode(err) // Parse printed the reason
-	}
-	defer cmd.Stop()
-
-	if err := cmd.Context.Run(&c, cmd.Logger); err != nil {
-		cmd.Logger.Error("failed", logging.Error(err))
-		return cli.ExitCode(err)
-	}
-	return cli.ExitOK
+```go
+if err := cmd.Context.Run(&c, cmd.Logger); err != nil {
+    cmd.Logger.Error("failed", logging.Error(err))
+    return cli.ExitCode(err)
 }
+return cli.ExitOK
 ```
 
 The application owns the life of the process. With no `Parent`, `cli.Parse`
 gives the standard of the family: a context that is cancelled when the
 process receives SIGINT or SIGTERM. An application that wants to own that
 lifetime — to handle a signal itself, to run inside another program, or to
-stop for a reason of its own — passes its own context:
+stop for a reason of its own — passes its own context, and `cmd.Ctx` is a
+child of it:
 
 ```go
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer cancel()
+ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+defer cancel()
 
-	cmd, err := cli.Parse(args, &c, cli.App{
-		Parent: ctx,
-		// …
-	})
+cmd, err := cli.Parse(args, &c, cli.App{
+    Parent: ctx,
+    // …
+})
 ```
 
-The context the commands receive is a child of that one, so cancelling it
-stops the command, and `cmd.Stop` never touches it.
-
-A long-running service adds `lifecycle`:
+A long-running service adds `lifecycle`, and its runners get the context
+that `cli.Parse` handed over:
 
 ```go
-	cmd, err := cli.Parse(args, &c, cli.App{ /* … */ })
-	if err != nil {
-		return cli.ExitCode(err)
-	}
-	defer cmd.Stop()
-
-	err = lifecycle.Run(cmd.Ctx, lifecycle.App{
-		Logger: cmd.Logger,
-		Runners: []lifecycle.Runner{
-			{Name: "worker", Run: worker.Run, Stop: worker.Close},
-			// The server of the application plugs in the same way: its
-			// Stop closes the listener it is blocked on.
-			{Name: "http", Run: srv.Run, Stop: srv.Shutdown},
-		},
-	})
-	if err != nil {
-		cmd.Logger.Error("stopped", logging.Error(err))
-		return cli.ExitCode(err)
-	}
-	return cli.ExitOK
+err = lifecycle.Run(cmd.Ctx, lifecycle.App{
+    Logger: cmd.Logger,
+    Runners: []lifecycle.Runner{
+        {Name: "worker", Run: worker.Run, Stop: worker.Close},
+        // The server of the application plugs in the same way: its
+        // Stop closes the listener it is blocked on.
+        {Name: "http", Run: srv.Run, Stop: srv.Shutdown},
+    },
+})
+if err != nil {
+    cmd.Logger.Error("stopped", logging.Error(err))
+    return cli.ExitCode(err)
+}
+return cli.ExitOK
 ```
 
 The signal that stops the process reaches every runner through the context
@@ -235,6 +225,7 @@ func (s *serveCmd) Run(ctx context.Context, c *CLI, logger *slog.Logger) error {
 
 Both of these are in the packages as runnable examples, so they cannot
 drift away from the code.
+
 
 ## Requirements
 

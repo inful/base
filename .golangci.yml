@@ -28,6 +28,10 @@ linters:
     - nilerr                 # returning nil after handling error
     - nilnil                 # func() (nil, nil) anti-pattern
   exclusions:
+    # Don't lint inside the build output or a local bin/.
+    paths:
+      - dist
+      - bin
     # We allow errcheck/gosec to be noisy on test files (test helpers
     # often swallow errors on purpose) and accept gocritic's
     # "function-parameter" complaint in test args.

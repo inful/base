@@ -319,26 +319,36 @@ func TestRunStopsARunnerThatIgnoresItsContext(t *testing.T) {
 // runners are asked to stop when the context is done, so a context that
 // is never done never asks them, and the phase that stops the hard way
 // is never reached.
+//
+// The test waits for the runner to be running and then checks that Run has
+// not returned. It does not wait for a fixed time and hope.
 func TestRunNeedsACancellableContext(t *testing.T) {
 	release := make(chan struct{})
 	defer close(release)
 
+	running := make(chan struct{})
 	done := make(chan error, 1)
 	go func() {
 		done <- Run(context.Background(), App{
 			StopTimeout: 10 * time.Millisecond,
 			Runners: []Runner{{
 				Name: "stuck",
-				Run:  func(context.Context) error { <-release; return nil },
+				Run: func(context.Context) error {
+					close(running)
+					<-release
+					return nil
+				},
 			}},
 		})
 	}()
 
+	<-running
+	// The runner is running and the context is never done, so the grace
+	// period has not started and Run is still waiting.
 	select {
-	case <-done:
-		t.Fatal("Run returned even though the context was never cancelled")
-	case <-time.After(200 * time.Millisecond):
-		// The runner is still running, as the doc says.
+	case err := <-done:
+		t.Fatalf("Run returned (%v) even though the context was never cancelled", err)
+	case <-time.After(100 * time.Millisecond):
 	}
 }
 
