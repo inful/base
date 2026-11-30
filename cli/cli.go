@@ -1,0 +1,281 @@
+// Package cli gives every tool in this family the same command-line
+// surface: the same flags, the same environment variables, the same
+// version output, the same exit codes, and the same wiring from a parsed
+// command line to a logger and a signal-aware context.
+//
+// The tools all used kong, but five different parser constructions and
+// three unrelated environment-variable conventions had grown up around
+// it. This package is the one place that decides.
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+
+	"github.com/alecthomas/kong"
+	"github.com/joho/godotenv"
+
+	"github.com/inful/base/lifecycle"
+	"github.com/inful/base/logging"
+)
+
+// Globals are the flags every tool shares. Embed them in the root command
+// struct:
+//
+//	type CLI struct {
+//	    cli.Globals
+//	    Config string `name:"config" default:"mytool.yaml"`
+//	}
+//
+// The flag names are the same in every tool. The environment variables
+// carry the tool's prefix, which Parse takes from App.EnvPrefix: with the
+// prefix "MYTOOL_" they are $MYTOOL_LOG_LEVEL and $MYTOOL_LOG_FORMAT.
+//
+// The prefix is interpolated into the environment variable names by kong,
+// so it does not have to be written into the struct of every tool.
+type Globals struct {
+	LogLevel  string `kong:"name='log-level',env='${prefix=}LOG_LEVEL',enum='debug,info,warn,warning,error',default='info',help='Minimum severity written to the log.'"`
+	LogFormat string `kong:"name='log-format',env='${prefix=}LOG_FORMAT',enum='text,json',default='text',help='Format of the log output.'"`
+}
+
+// Version is the version of the binary. Set it at build time:
+//
+//	go build -ldflags "-X github.com/inful/base/cli.Version=v1.2.3"
+//
+// The path is the same for every tool, so one release pipeline setting
+// works for all of them.
+var Version = "dev"
+
+// VersionFlag is the standard --version flag. Add it to the root command
+// struct:
+//
+//	Version cli.VersionFlag `name:"version" help:"Show the version and exit."`
+type VersionFlag = kong.VersionFlag
+
+// App describes the command-line application.
+type App struct {
+	// Name is the binary name. It appears in the help and in the error
+	// messages.
+	Name string
+	// Description is the one-line summary at the top of the help.
+	Description string
+	// EnvPrefix is prepended to the names of the standard environment
+	// variables. "MYTOOL_" gives $MYTOOL_LOG_LEVEL. An empty prefix gives
+	// the bare $LOG_LEVEL.
+	EnvPrefix string
+	// Globals receives the parsed logging options. It must be the address
+	// of the Globals field embedded in the target struct.
+	Globals *Globals
+	// EnvFiles are the .env files loaded before the command line is
+	// parsed. A nil list loads .env.local and then .env; an empty list
+	// loads nothing.
+	EnvFiles []string
+	// Version overrides the package-level Version. An empty value uses it.
+	Version string
+	// Stdout and Stderr default to os.Stdout and os.Stderr.
+	Stdout io.Writer
+	Stderr io.Writer
+}
+
+// Command is a parsed command line, ready to run.
+type Command struct {
+	// Context is the kong context. Call Context.Run(target, logger) to
+	// dispatch to the selected command.
+	Context *kong.Context
+	// Logger is built from the parsed logging options.
+	Logger *slog.Logger
+	// Ctx is cancelled when the process receives SIGINT or SIGTERM.
+	Ctx context.Context
+	// Stop releases the signal handler. Call it with defer.
+	Stop context.CancelFunc
+}
+
+// The exit codes every tool in the family uses.
+const (
+	ExitOK        = 0 // success
+	ExitUsage     = 1 // the command line could not be parsed
+	ExitConfig    = 2 // the configuration is missing or invalid
+	ExitAuth      = 3 // authentication or authorisation failed
+	ExitNotFound  = 4 // the thing asked for does not exist
+	ExitConflict  = 5 // the thing asked for conflicts with the current state
+	ExitTransient = 6 // a retryable failure that stayed retryable
+	ExitInternal  = 7 // anything else
+)
+
+// Error is an error that carries the exit code the process should use.
+type Error struct {
+	Code int
+	Err  error
+}
+
+func (e *Error) Error() string {
+	if e.Err == nil {
+		return fmt.Sprintf("exit code %d", e.Code)
+	}
+	return e.Err.Error()
+}
+
+// Unwrap returns the cause of the error.
+func (e *Error) Unwrap() error { return e.Err }
+
+// Errorf returns an error that makes the process exit with code.
+func Errorf(code int, format string, args ...any) error {
+	return &Error{Code: code, Err: fmt.Errorf(format, args...)}
+}
+
+// ExitCode maps err to the exit code of the family.
+//
+// A nil error is a success. An error that carries a code uses that code.
+// A cancelled context is a success: Ctrl+C is how the operator asked the
+// process to stop. Anything else is ExitInternal.
+func ExitCode(err error) int {
+	if err == nil {
+		return ExitOK
+	}
+	var e *Error
+	if errors.As(err, &e) {
+		return e.Code
+	}
+	if errors.Is(err, context.Canceled) {
+		return ExitOK
+	}
+	return ExitInternal
+}
+
+// ErrExited is returned by Parse when the help or the version was printed
+// and the process was asked to exit. The exit code is ExitOK.
+var ErrExited = errors.New("cli: the command line asked to exit")
+
+// Parse parses args into target and returns the ready-to-run command.
+//
+// Parse loads the .env files, installs the standard flags, the app name
+// and description, the version, the environment variable prefix and the
+// signal-aware context. A command line that cannot be parsed is reported
+// on stderr in the format every tool in the family uses, and returned
+// with the ExitUsage code.
+//
+// The target must be a pointer to the root command struct, which embeds
+// Globals.
+func Parse(args []string, target any, app App) (*Command, error) {
+	if app.Globals == nil {
+		return nil, &Error{Code: ExitInternal, Err: errors.New("cli: App.Globals is required")}
+	}
+	stdout := app.Stdout
+	if stdout == nil {
+		stdout = os.Stdout
+	}
+	stderr := app.Stderr
+	if stderr == nil {
+		stderr = os.Stderr
+	}
+
+	// The .env files are loaded before the command line is parsed, so a
+	// value in a file is a default that a flag can still override.
+	loadEnv(app.Name, envFiles(app.EnvFiles), stderr)
+
+	version := app.Version
+	if version == "" {
+		version = Version
+	}
+
+	ctx, stop := lifecycle.SignalContext(context.Background())
+
+	parser, err := kong.New(target,
+		kong.Name(app.Name),
+		kong.Description(app.Description),
+		kong.Vars{"prefix": app.EnvPrefix, "version": app.Name + " " + version},
+		kong.Writers(stdout, stderr),
+		// kong asks the process to exit when it printed the help or the
+		// version. The request is turned into an error so that the caller
+		// decides what the process does.
+		kong.Exit(func(code int) { panic(exitRequest{code: code}) }),
+		kong.BindTo(ctx, (*context.Context)(nil)),
+	)
+	if err != nil {
+		stop()
+		return nil, &Error{Code: ExitInternal, Err: err}
+	}
+
+	kctx, err := parseArgs(parser, args)
+	if err != nil {
+		stop()
+		if errors.Is(err, ErrExited) {
+			return nil, err
+		}
+		fmt.Fprintf(stderr, "%s: %v\n", app.Name, err)
+		fmt.Fprintf(stderr, "Try '%s --help' for usage.\n", app.Name)
+		return nil, &Error{Code: ExitUsage, Err: err}
+	}
+
+	logger, err := logging.Setup(stderr, app.Globals.LogFormat, app.Globals.LogLevel)
+	if err != nil {
+		stop()
+		fmt.Fprintf(stderr, "%s: %v\n", app.Name, err)
+		return nil, &Error{Code: ExitConfig, Err: err}
+	}
+
+	return &Command{Context: kctx, Logger: logger, Ctx: ctx, Stop: stop}, nil
+}
+
+// exitRequest is the value kong's exit function panics with.
+type exitRequest struct{ code int }
+
+// parseArgs parses the arguments and turns kong's request to exit into an
+// error instead of a process exit.
+//
+// The panic stops the parse where it is, so the help is printed and
+// nothing else happens.
+func parseArgs(parser *kong.Kong, args []string) (ctx *kong.Context, err error) {
+	defer func() {
+		r := recover()
+		if r == nil {
+			return
+		}
+		req, ok := r.(exitRequest)
+		if !ok {
+			panic(r) // not ours: let it through
+		}
+		ctx = nil
+		err = &Error{Code: req.code, Err: ErrExited}
+	}()
+	ctx, err = parser.Parse(args)
+	return ctx, err
+}
+
+// defaultEnvFiles are the files loaded when App.EnvFiles is nil.
+var defaultEnvFiles = []string{".env.local", ".env"}
+
+// envFiles returns the files to load: the default when the list is nil,
+// and the list itself otherwise. An empty list loads nothing.
+func envFiles(files []string) []string {
+	if files == nil {
+		return defaultEnvFiles
+	}
+	return files
+}
+
+// loadEnv loads the files into the process environment.
+//
+// The rules are the same in every tool:
+//
+//   - The environment of the process wins over every file.
+//   - A later file wins over an earlier one, so .env.local beats .env.
+//   - A file that does not exist is not an error.
+//   - A file that cannot be parsed is reported and skipped; the tool still runs.
+//
+// The files are loaded one at a time on purpose: godotenv.Load stops at the
+// first broken file, and one broken .env.local must not keep the .env from
+// being read.
+func loadEnv(name string, files []string, stderr io.Writer) {
+	for _, f := range files {
+		// godotenv.Load never overwrites a variable that is already set,
+		// so the order of the calls is the order of precedence.
+		if err := godotenv.Load(f); err != nil && !errors.Is(err, os.ErrNotExist) {
+			fmt.Fprintf(stderr, "%s: %s: %v\n", name, f, err)
+		}
+	}
+}
