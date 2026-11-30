@@ -110,15 +110,23 @@ func TestRunClosesTheRunnersInReverseOrder(t *testing.T) {
 	var mu sync.Mutex
 	var order []string
 
+	var started sync.WaitGroup
+	started.Add(3)
+
 	app := App{
 		Runners: []Runner{
-			{Name: "first", Run: func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }},
-			{Name: "second", Run: func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }},
-			{Name: "third", Run: func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }},
+			{Name: "first"},
+			{Name: "second"},
+			{Name: "third"},
 		},
 	}
 	for i := range app.Runners {
 		name := app.Runners[i].Name
+		app.Runners[i].Run = func(ctx context.Context) error {
+			started.Done()
+			<-ctx.Done()
+			return ctx.Err()
+		}
 		app.Runners[i].Close = func(context.Context) error {
 			mu.Lock()
 			defer mu.Unlock()
@@ -129,8 +137,10 @@ func TestRunClosesTheRunnersInReverseOrder(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	// The runners are cancelled only once all of them are running, so the
+	// test does not depend on a sleep.
 	go func() {
-		time.Sleep(50 * time.Millisecond)
+		started.Wait()
 		cancel()
 	}()
 

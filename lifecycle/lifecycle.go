@@ -37,9 +37,12 @@ func SignalContext(parent context.Context) (context.Context, context.CancelFunc)
 
 // Shutdown calls the functions in reverse order, under one deadline.
 //
-// Every function is called even when an earlier one fails; the errors are
-// joined. The deadline comes from ctx, so pass a context that is not
-// already cancelled: a cancelled context has no time left in it.
+// Every function is called even when an earlier one returns an error; the
+// errors are joined. A function that panics stops the shutdown: the rest
+// are not called.
+//
+// The deadline comes from ctx, so pass a context that is not already
+// cancelled: a cancelled context has no time left in it.
 func Shutdown(ctx context.Context, fns ...func(context.Context) error) error {
 	var errs []error
 	for i := len(fns) - 1; i >= 0; i-- {
@@ -87,9 +90,21 @@ type App struct {
 // functions run from the last runner to the first. Put what has to stop
 // first at the end of the list.
 //
+// A runner must return when the context is done. It must not wait for its
+// own Close: the Close functions run after every runner has returned, and a
+// runner that waits for them waits forever.
+//
+// The deadline bounds the Close functions only. A runner that ignores its
+// context holds the shutdown for as long as it likes.
+//
+// The first failure is the one that is reported. The errors of the runners
+// that failed after it are not.
+//
 // A cancellation is not a failure: Run returns nil when the context was
 // cancelled. Any other error is returned with the name of the runner that
 // produced it.
+//
+// With no runners Run returns straight away.
 func Run(ctx context.Context, app App) error {
 	logger := app.Logger
 	if logger == nil {
@@ -101,13 +116,12 @@ func Run(ctx context.Context, app App) error {
 		if runner.Run == nil {
 			continue
 		}
-		r := runner
 		group.Go(func() error {
-			logger.Debug("runner started", slog.String("runner", r.Name))
-			err := r.Run(groupCtx)
-			logger.Debug("runner stopped", slog.String("runner", r.Name))
+			logger.Debug("runner started", slog.String("runner", runner.Name))
+			err := runner.Run(groupCtx)
+			logger.Debug("runner stopped", slog.String("runner", runner.Name))
 			if err != nil && !errors.Is(err, context.Canceled) {
-				return fmt.Errorf("runner %q: %w", r.Name, err)
+				return fmt.Errorf("runner %q: %w", runner.Name, err)
 			}
 			return nil
 		})
