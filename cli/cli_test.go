@@ -25,11 +25,34 @@ func (r *testRunCmd) Run(ctx context.Context, c *testCLI, logger *slog.Logger) e
 	return nil
 }
 
+// testServeCmd is the long-running command of the test tool: it
+// supervises a service itself.
+type testServeCmd struct {
+	started chan struct{}
+	stopped chan struct{}
+}
+
+func (s *testServeCmd) Run(ctx context.Context, c *testCLI, logger *slog.Logger) error {
+	close(s.started)
+	return lifecycle.Run(ctx, lifecycle.App{
+		Logger: logger,
+		Runners: []lifecycle.Runner{{
+			Name: "worker",
+			Run: func(ctx context.Context) error {
+				<-ctx.Done()
+				close(s.stopped)
+				return ctx.Err()
+			},
+		}},
+	})
+}
+
 type testCLI struct {
 	Globals
 	Version VersionFlag `name:"version" help:"Show the version and exit."`
 
-	Run testRunCmd `cmd:"" default:"1"`
+	Run   testRunCmd   `cmd:"" default:"1"`
+	Serve testServeCmd `cmd:""`
 
 	ran   bool
 	pages int
@@ -239,6 +262,59 @@ func TestParseSaysNothingAboutAMissingEnvFile(t *testing.T) {
 
 	if stderr.String() != "" {
 		t.Errorf("stderr = %q, want it empty: a missing .env is not an error", stderr.String())
+	}
+}
+
+// TestAServeSubcommandCanSuperviseAServiceItself is the shape of a tool
+// that has both a one-shot command and a long-running one.
+//
+// The context that the subcommand receives is the one that Parse handed
+// over, so the subcommand can supervise its own service with it: the
+// signal that stops the process reaches the runner.
+func TestAServeSubcommandCanSuperviseAServiceItself(t *testing.T) {
+	var c testCLI
+	c.Serve.started = make(chan struct{})
+	c.Serve.stopped = make(chan struct{})
+
+	var stdout, stderr strings.Builder
+	cmd, err := Parse([]string{"serve"}, &c, App{
+		Name:    "testtool",
+		Globals: &c.Globals,
+		Stdout:  &stdout,
+		Stderr:  &stderr,
+	})
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	defer cmd.Stop()
+
+	done := make(chan error, 1)
+	go func() { done <- cmd.Context.Run(&c, cmd.Logger) }()
+
+	select {
+	case <-c.Serve.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the serve command did not start")
+	}
+
+	// The process is asked to stop, the way an operator does it.
+	if err := syscall.Kill(os.Getpid(), syscall.SIGINT); err != nil {
+		t.Fatalf("could not send SIGINT: %v", err)
+	}
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Errorf("the serve command returned %v, want nil", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the serve command did not return")
+	}
+
+	select {
+	case <-c.Serve.stopped:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the runner was not stopped")
 	}
 }
 

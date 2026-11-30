@@ -90,7 +90,11 @@ type Command struct {
 	Logger *slog.Logger
 	// Ctx is cancelled when the process receives SIGINT or SIGTERM.
 	Ctx context.Context
-	// Stop releases the signal handler. Call it with defer.
+	// Stop cancels Ctx and releases the signal handler. Call it with
+	// defer.
+	//
+	// Cancelling Ctx is the way a tool stops itself without waiting for
+	// a signal: the runners that were given Ctx see it and wind down.
 	Stop context.CancelFunc
 }
 

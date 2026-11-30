@@ -184,6 +184,19 @@ The signal that stops the process reaches every runner through the context
 that `cli.Parse` hands over, and the error of a runner that failed decides
 the exit code.
 
+A tool that has both a one-shot command and a long-running one does not
+need a different shape. The context that the subcommand receives is the
+same one, so the long-running command can supervise its own service:
+
+```go
+func (s *serveCmd) Run(ctx context.Context, c *CLI, logger *slog.Logger) error {
+	return lifecycle.Run(ctx, lifecycle.App{
+		Logger:  logger,
+		Runners: []lifecycle.Runner{{Name: "worker", Run: worker.Run, Stop: worker.Close}},
+	})
+}
+```
+
 Both of these are in the packages as runnable examples, so they cannot
 drift away from the code.
 
