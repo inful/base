@@ -43,8 +43,8 @@ func TestShutdownRunsTheFunctionsInReverseOrder(t *testing.T) {
 		})
 	}
 
-	if err := Shutdown(context.Background(), fns...); err != nil {
-		t.Fatalf("Shutdown: %v", err)
+	if err := shutdown(context.Background(), fns...); err != nil {
+		t.Fatalf("shutdown: %v", err)
 	}
 
 	want := []int{3, 2, 1}
@@ -63,7 +63,7 @@ func TestShutdownRunsEveryFunctionAndJoinsTheErrors(t *testing.T) {
 	second := errors.New("second failed")
 
 	called := 0
-	err := Shutdown(context.Background(),
+	err := shutdown(context.Background(),
 		func(context.Context) error { called++; return first },
 		func(context.Context) error { called++; return second },
 	)
@@ -72,18 +72,18 @@ func TestShutdownRunsEveryFunctionAndJoinsTheErrors(t *testing.T) {
 		t.Errorf("called %d functions, want 2: a failure must not stop the shutdown", called)
 	}
 	if !errors.Is(err, first) || !errors.Is(err, second) {
-		t.Errorf("Shutdown error = %v, want it to carry both errors", err)
+		t.Errorf("shutdown error = %v, want it to carry both errors", err)
 	}
 }
 
 func TestShutdownSkipsAFunctionThatIsNotThere(t *testing.T) {
 	called := false
-	err := Shutdown(context.Background(),
+	err := shutdown(context.Background(),
 		nil,
 		func(context.Context) error { called = true; return nil },
 	)
 	if err != nil {
-		t.Fatalf("Shutdown: %v", err)
+		t.Fatalf("shutdown: %v", err)
 	}
 	if !called {
 		t.Error("the function that was there was not called")
@@ -271,6 +271,9 @@ func TestRunStopsARunnerThatHasNoRun(t *testing.T) {
 // TestRunStopsARunnerThatIgnoresItsContext is the case a context cannot
 // fix: the runner never looks at it. Its Stop closes the thing it is
 // blocked on, and that is what ends it.
+//
+// The shutdown is clean: the hard stop is the designed way to end a runner
+// that ignored its context, so using it is not a failure.
 func TestRunStopsARunnerThatIgnoresItsContext(t *testing.T) {
 	release := make(chan struct{})
 	started := make(chan struct{})
@@ -302,8 +305,8 @@ func TestRunStopsARunnerThatIgnoresItsContext(t *testing.T) {
 		}},
 	})
 
-	if err == nil {
-		t.Error("Run = nil, want it to report that a runner had to be stopped the hard way")
+	if err != nil {
+		t.Errorf("Run = %v, want nil: the hard stop released the runner", err)
 	}
 	select {
 	case <-stopped:

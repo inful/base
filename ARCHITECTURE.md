@@ -77,8 +77,11 @@ Every one of these is a decision, not an oversight.
 - `shortcut:` the `.env` files are read from the working directory and
   they can set any variable that is not already set. A tool that must not
   read its working directory sets `App.EnvFiles` to an empty list.
-- The version flag prints the version of `base`, not of the tool that uses
-  it, unless the tool sets `cli.App.Version`.
+- The version flag prints the version of the tool, not the version of
+  `base`: `cli.Version` is one variable that every binary sets for itself
+  with the same `-X` path, so a release pipeline needs no per-tool
+  override. A tool that computes its version at run time puts it in
+  `cli.App.Version`.
 - `lifecycle.Run` needs a context that can be cancelled. Nothing happens
   until it is done: a context that is never cancelled never asks the
   runners to stop.

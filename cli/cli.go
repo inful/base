@@ -168,15 +168,19 @@ func ExitCode(err error) int {
 	return ExitInternal
 }
 
-// ErrExited is returned by Parse when the help or the version was printed
+// errExited is returned by Parse when the help or the version was printed
 // and the process was asked to exit. The exit code is ExitOK.
-var ErrExited = errors.New("cli: the command line asked to exit")
+var errExited = errors.New("cli: the command line asked to exit")
 
 // Parse parses args into target and returns the ready-to-run command.
 //
 // Parse loads the .env files, installs the standard flags, the app name
 // and description, the version and the environment variable prefix, and
 // binds the context the commands receive.
+//
+// It also builds the logger and installs it as slog.Default, so the log
+// of the whole process goes to the stderr of the application. An
+// application that wants another logger has to set it after Parse.
 //
 // The context is the one the application gives it through App.Parent. A
 // nil App.Parent gives the standard of the family: a context that is
@@ -235,7 +239,7 @@ func Parse(args []string, target any, app App) (*Command, error) {
 	kctx, err := parseArgs(parser, args)
 	if err != nil {
 		stop()
-		if errors.Is(err, ErrExited) {
+		if errors.Is(err, errExited) {
 			return nil, err
 		}
 		_, _ = fmt.Fprintf(stderr, "%s: %v\n", app.Name, err)
@@ -299,7 +303,7 @@ func parseArgs(parser *kong.Kong, args []string) (ctx *kong.Context, err error) 
 			panic(r) // not ours: let it through
 		}
 		ctx = nil
-		err = &Error{Code: req.code, Err: ErrExited}
+		err = &Error{Code: req.code, Err: errExited}
 	}()
 	ctx, err = parser.Parse(args)
 	return ctx, err

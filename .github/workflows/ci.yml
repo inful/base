@@ -28,6 +28,15 @@ jobs:
           go-version: "1.26"
           cache: true
 
+      - name: Check the licence headers
+        run: |
+          missing=$(grep -L "SPDX-License-Identifier" $(find . -name '*.go' -not -path './.git/*'))
+          if [ -n "$missing" ]; then
+            echo "these files have no licence header:"
+            echo "$missing"
+            exit 1
+          fi
+
       - name: Run go vet
         run: go vet ./...
 
@@ -40,4 +49,6 @@ jobs:
       - name: Run golangci-lint
         uses: golangci/golangci-lint-action@v7
         with:
-          version: v2.13.2
+          # The version the family develops with: docbuilder pins the
+          # same one in its mise.toml.
+          version: v2.14.0

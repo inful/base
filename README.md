@@ -1,12 +1,12 @@
 # base
 
 The shared base for the Go tools in this family: the logger, the process
-lifecycle, the command-line surface, and the HTTP server.
+lifecycle and the command-line surface.
 
 Every project in this family used to carry its own copy of these, and the
 copies drifted — five different logger setups, ten copies of the signal
-handling, three shutdown strategies, three HTTP stacks, and five different
-kong parser constructions. `base` is the one place that decides.
+handling, three shutdown strategies, and five different kong parser
+constructions. `base` is the one place that decides.
 
 Why it is shaped this way is in [ARCHITECTURE.md](ARCHITECTURE.md).
 
@@ -17,11 +17,9 @@ Why it is shaped this way is in [ARCHITECTURE.md](ARCHITECTURE.md).
 | `base/logging` | builds the `slog` logger, fixes the field names | none |
 | `base/lifecycle` | signal-aware context, concurrent supervision, ordered shutdown | `golang.org/x/sync` |
 | `base/cli` | the kong command line: standard flags, env vars, exit codes, `.env` | `kong`, `godotenv` |
-| `base/httpserver` | an `http.Server` with timeouts, request logging and a graceful drain | none |
 
-`logging` and `httpserver` depend on nothing outside the standard library,
-so a library project can take `logging` without pulling slog into its
-dependency graph.
+`logging` depends on nothing outside the standard library, so a library
+project can take it without pulling slog into its dependency graph.
 
 ## The standard
 
@@ -96,6 +94,11 @@ log line.
 
 ## lifecycle
 
+This is the standalone shape, for a program that does not use `cli`. A
+tool that does use `cli` gets the same context from `cli.Parse` — see
+[Composing them](#composing-them) below — and must not create a second
+one.
+
 ```go
 ctx, stop := lifecycle.SignalContext(context.Background())
 defer stop()
@@ -118,6 +121,13 @@ get to close up shop properly.
 by cancelling its context, so the shutdown is in two phases. The
 cancellation asks the runners to stop; they get `StopTimeout` to do it on
 their own; the ones that did not are stopped the hard way, by calling their
+**The whole shutdown shares one deadline**, `ShutdownTimeout` — twenty
+seconds by default. The grace period, the `Stop` functions and the last
+wait all fit inside it, so the phases do not add up. A container that gives
+the process thirty seconds to stop has room for it. A runner that the hard
+stop released is a clean shutdown; a runner that did not stop even then is
+reported, and the process exits non-zero.
+
 `Stop` function.
 
 `Stop` is what makes that work. It must close the thing the runner is

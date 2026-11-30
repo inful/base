@@ -29,6 +29,8 @@ func (r *runCmd) Run(ctx context.Context, c *CLI, logger *slog.Logger) error {
 type CLI struct {
 	cli.Globals
 
+	Version cli.VersionFlag `name:"version" help:"Show the version and exit."`
+
 	Config string `name:"config" default:"mytool.yaml"`
 	Run    runCmd `cmd:"" default:"1"`
 
@@ -103,6 +105,31 @@ func ExampleParse() {
 	// Output:
 	// log level: debug
 	// pages: 3
+}
+
+// ExampleApp shows the version line: the name of the tool and the
+// version it was built with.
+func ExampleApp() {
+	var c CLI
+	var stdout, stderr strings.Builder
+
+	_, err := cli.Parse([]string{"--version"}, &c, cli.App{
+		Name:     "mytool",
+		Version:  "v1.2.3",
+		Globals:  &c.Globals,
+		EnvFiles: []string{},
+		Stdout:   &stdout,
+		Stderr:   &stderr,
+	})
+	if err != nil && cli.ExitCode(err) != cli.ExitOK {
+		fmt.Println("error:", err)
+		return
+	}
+	// The version was printed and the process was asked to exit, so the
+	// error is how Parse says so.
+	fmt.Print(stdout.String())
+	// Output:
+	// mytool v1.2.3
 }
 
 func ExampleErrorf() {

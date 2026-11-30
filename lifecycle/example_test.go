@@ -105,20 +105,6 @@ func ExampleSignalContext() {
 	// the process was asked to stop
 }
 
-func ExampleShutdown() {
-	var order []string
-
-	err := lifecycle.Shutdown(context.Background(),
-		func(context.Context) error { order = append(order, "database"); return nil },
-		func(context.Context) error { order = append(order, "http"); return nil },
-	)
-	fmt.Println(order)
-	fmt.Println(err)
-	// Output:
-	// [http database]
-	// <nil>
-}
-
 func ExampleRun() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

@@ -124,14 +124,11 @@ func Setup(w io.Writer, format, level string) (*slog.Logger, error) {
 // fixed here so that a log query written for one tool works for all of
 // them.
 const (
-	KeyMethod     = "method"
-	KeyPath       = "path"
-	KeyStatus     = "status"
-	KeyDuration   = "duration"
-	KeyRequestID  = "request_id"
-	KeyUserAgent  = "user_agent"
-	KeyRemoteAddr = "remote_addr"
-	KeyError      = "error"
+	KeyMethod   = "method"
+	KeyPath     = "path"
+	KeyStatus   = "status"
+	KeyDuration = "duration"
+	KeyError    = "error"
 )
 
 // Error returns the attribute that carries an error. A nil error is the

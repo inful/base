@@ -205,6 +205,13 @@ func TestParseLoadsTheEnvFiles(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
 
+	// godotenv sets the variables in the process environment, and nothing
+	// removes them again. The cleanup does, so the next test does not see
+	// what this one left behind.
+	for _, name := range []string{"LOCAL", "SHARED", "BOTH"} {
+		t.Cleanup(func() { _ = os.Unsetenv(name) })
+	}
+
 	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte("SHARED=from-env\nBOTH=from-env\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}

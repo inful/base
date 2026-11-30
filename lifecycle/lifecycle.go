@@ -48,7 +48,7 @@ func SignalContext(parent context.Context) (context.Context, context.CancelFunc)
 	return signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)
 }
 
-// Shutdown calls the functions in reverse order, under one deadline.
+// shutdown calls the functions in reverse order, under one deadline.
 //
 // Every function is called even when an earlier one returns an error; the
 // errors are joined. A function that panics stops the shutdown: the rest
@@ -56,7 +56,7 @@ func SignalContext(parent context.Context) (context.Context, context.CancelFunc)
 //
 // The deadline comes from ctx, so pass a context that is not already
 // cancelled: a cancelled context has no time left in it.
-func Shutdown(ctx context.Context, fns ...func(context.Context) error) error {
+func shutdown(ctx context.Context, fns ...func(context.Context) error) error {
 	var errs []error
 	for i := len(fns) - 1; i >= 0; i-- {
 		if fns[i] == nil {
@@ -132,6 +132,11 @@ type App struct {
 // runners are asked to stop when the process is interrupted or when one of
 // them fails, and a context that is never cancelled never asks.
 //
+// The goroutine that waits for the runners stays for as long as they do,
+// so a runner that never stops leaves it behind. That is harmless for a
+// tool that exits, and a leak for a long-lived process that restarts a
+// runner.
+//
 // A cancellation is not a failure: Run returns nil when the context was
 // cancelled. Any other error is returned with the name of the runner that
 // produced it.
@@ -184,13 +189,12 @@ func Run(ctx context.Context, app App) error {
 
 	// First phase: the cancellation asks the runners to stop, and they get
 	// a grace period to do it on their own.
-	runErr, stopped := wait(done, until(deadline, stopTimeout))
+	grace := until(deadline, stopTimeout)
+	runErr, stopped := wait(done, grace)
 
-	var forced error
 	if !stopped {
 		logger.Error("the runners did not stop in time, stopping them the hard way",
-			slog.Duration("timeout", stopTimeout))
-		forced = fmt.Errorf("the runners did not stop within %s", stopTimeout)
+			slog.Duration("timeout", grace))
 	}
 
 	// Second phase: the Stop functions close what the runners are blocked
@@ -207,15 +211,17 @@ func Run(ctx context.Context, app App) error {
 			stops = append(stops, runner.Stop)
 		}
 	}
-	stopErr := Shutdown(shutdownCtx, stops...)
+	stopErr := shutdown(shutdownCtx, stops...)
 
+	// The runners that were stuck had their Stop called; give them the
+	// chance to return now.
+	var forced error
 	if !stopped {
-		// The runners that were stuck had their Stop called; give them the
-		// chance to return now.
 		if err, ok := wait(done, until(deadline, stopTimeout)); ok {
 			runErr = err
 		} else {
 			logger.Error("the runners did not stop even after they were stopped the hard way")
+			forced = fmt.Errorf("the runners did not stop within %s", shutdownTimeout)
 		}
 	}
 
