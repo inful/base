@@ -122,6 +122,69 @@ its own, where it releases what the runner holds.
 The runners are stopped in the reverse of the order they are listed in, so
 put what has to die first at the end of the list.
 
+## Composing them
+
+A one-shot tool needs `cli` and `logging`:
+
+```go
+func main() {
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+func run(args []string, stdout, stderr io.Writer) int {
+	var c CLI
+
+	cmd, err := cli.Parse(args, &c, cli.App{
+		Name:        "mytool",
+		Description: "Do the thing.",
+		EnvPrefix:   "MYTOOL_",
+		Globals:     &c.Globals,
+		Stdout:      stdout,
+		Stderr:      stderr,
+	})
+	if err != nil {
+		return cli.ExitCode(err) // Parse printed the reason
+	}
+	defer cmd.Stop()
+
+	if err := cmd.Context.Run(&c, cmd.Logger); err != nil {
+		cmd.Logger.Error("failed", logging.Error(err))
+		return cli.ExitCode(err)
+	}
+	return cli.ExitOK
+}
+```
+
+A long-running service adds `lifecycle`:
+
+```go
+	cmd, err := cli.Parse(args, &c, cli.App{ /* … */ })
+	if err != nil {
+		return cli.ExitCode(err)
+	}
+	defer cmd.Stop()
+
+	err = lifecycle.Run(cmd.Ctx, lifecycle.App{
+		Logger: cmd.Logger,
+		Runners: []lifecycle.Runner{
+			{Name: "worker", Run: worker.Run, Stop: worker.Close},
+			{Name: "http", Run: srv.Run, Stop: srv.Shutdown},
+		},
+	})
+	if err != nil {
+		cmd.Logger.Error("stopped", logging.Error(err))
+		return cli.ExitCode(err)
+	}
+	return cli.ExitOK
+```
+
+The signal that stops the process reaches every runner through the context
+that `cli.Parse` hands over, and the error of a runner that failed decides
+the exit code.
+
+Both of these are in the packages as runnable examples, so they cannot
+drift away from the code.
+
 ## Requirements
 
 Go 1.26 or newer.

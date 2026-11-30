@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/inful/base/cli"
+	"github.com/inful/base/logging"
 )
 
 // runCmd is one of the commands of the tool in the examples.
@@ -30,6 +31,45 @@ type CLI struct {
 	Run    runCmd `cmd:"" default:"1"`
 
 	pages int
+}
+
+// Example is a complete one-shot tool: it parses the command line, does
+// the work, and exits with a code from the standard table.
+//
+// The three lines that matter are the ones in every tool of the family:
+// the command line is parsed, the logger comes out of the parse, and the
+// exit code comes out of the error.
+func Example() {
+	var c CLI
+	var stdout, stderr strings.Builder
+
+	cmd, err := cli.Parse([]string{"run", "--pages=3"}, &c, cli.App{
+		Name:        "mytool",
+		Description: "Do the thing.",
+		EnvPrefix:   "MYTOOL_",
+		Globals:     &c.Globals,
+		// The .env files of the working directory are not wanted here.
+		EnvFiles: []string{},
+		Stdout:   &stdout,
+		Stderr:   &stderr,
+	})
+	if err != nil {
+		// The command line could not be parsed. Parse printed the reason.
+		fmt.Println("exit:", cli.ExitCode(err))
+		return
+	}
+	defer cmd.Stop()
+
+	if err := cmd.Context.Run(&c, cmd.Logger); err != nil {
+		cmd.Logger.Error("failed", logging.Error(err))
+		fmt.Println("exit:", cli.ExitCode(err))
+		return
+	}
+	fmt.Println("classified", c.Run.Pages, "bookmarks")
+	fmt.Println("exit:", cli.ExitOK)
+	// Output:
+	// classified 3 bookmarks
+	// exit: 0
 }
 
 func ExampleParse() {
