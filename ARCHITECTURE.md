@@ -26,6 +26,7 @@ every tool.
 | Router | None — an HTTP server takes an `http.Handler` | One project uses chi, two use `net/http`. A library that picks the router picks a fight with the project. |
 | An unknown log format or level | An **error**, not a silent fallback | A typo in `LOG_FORMAT` must not quietly change the shape of a running service's output. An empty value is not a wrong value: it means `text` and `info`. |
 | The exit codes | The table `mreview` and `repo-mr-file` already agreed on | Two projects in the family had already converged on the same numbers. `base` keeps them and adds `1 = usage`. |
+| The logging options | `cli.Globals` is embedded in the root command struct | kong fills the globals in the struct it parses. A copy in a subcommand is filled instead of the one the logger is built from, and the options are ignored without a word. `Parse` notices that and says so. |
 | The environment variables | The same flag names everywhere, `<APP>_`-prefixed variable names | The flag names are the same, so the help is the same. The variables carry the prefix, so two tools in the same environment do not fight over `LOG_LEVEL`. |
 | The `.env` files | Loaded by default, `.env.local` then `.env` | The process environment always wins, so an exported variable is never overwritten. A tool that must not read its working directory sets an empty list. |
 | The signal handling | `lifecycle.SignalContext` and `cli` both offer it | One function that says "SIGINT and SIGTERM stop the process", so no tool can get it wrong. |

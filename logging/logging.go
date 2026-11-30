@@ -39,6 +39,19 @@ const (
 	LevelError Level = "error"
 )
 
+// Levels are the levels the logger understands, separated by a comma.
+//
+// It is the one list of levels: the message below names them, and the
+// command line takes its own list from here. A level that is not in it
+// is refused.
+const Levels = "debug, info, warn, warning, error"
+
+// Formats are the formats the logger understands, separated by a comma.
+//
+// It is the one list of formats, the way Levels is the one list of
+// levels.
+const Formats = "text, json"
+
 // ParseFormat maps s to a Format. The empty string is FormatText.
 //
 // An unknown value is an error: a typo in a log format must not silently
@@ -53,7 +66,7 @@ func ParseFormat(s string) (Format, error) {
 	case string(FormatJSON):
 		return FormatJSON, nil
 	default:
-		return "", fmt.Errorf("logging: format must be %q or %q, got %q", FormatText, FormatJSON, s)
+		return "", fmt.Errorf("logging: format must be one of %s, got %q", Formats, s)
 	}
 }
 
@@ -74,7 +87,7 @@ func ParseLevel(s string) (Level, error) {
 	case string(LevelError):
 		return LevelError, nil
 	default:
-		return "", fmt.Errorf("logging: level must be one of debug, info, warn, error, got %q", s)
+		return "", fmt.Errorf("logging: level must be one of %s, got %q", Levels, s)
 	}
 }
 

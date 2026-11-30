@@ -206,10 +206,6 @@ func Parse(args []string, target any, app App) (*Command, error) {
 	if app.Globals == nil {
 		return nil, &Error{Code: ExitInternal, Err: errors.New("cli: App.Globals is required")}
 	}
-	stdout := app.Stdout
-	if stdout == nil {
-		stdout = os.Stdout
-	}
 	stderr := app.Stderr
 	if stderr == nil {
 		stderr = os.Stderr
@@ -217,31 +213,15 @@ func Parse(args []string, target any, app App) (*Command, error) {
 
 	// The .env files are loaded before the command line is parsed, so a
 	// value in a file is a default that a flag can still override.
-	loadEnv(app.Name, envFiles(app.EnvFiles), stderr)
-
-	version := app.Version
-	if version == "" {
-		version = Version
+	files := app.EnvFiles
+	if files == nil {
+		files = defaultEnvFiles
 	}
+	loadEnv(app.Name, files, stderr)
 
 	ctx, stop := processContext(app.Parent)
 
-	parser, err := kong.New(target,
-		kong.Name(app.Name),
-		kong.Description(app.Description),
-		kong.Vars{"prefix": app.EnvPrefix, "version": versionLine(app.Name, version)},
-		kong.Writers(stdout, stderr),
-		// kong asks the process to exit when it printed the help or the
-		// version. The request is turned into an error so that the caller
-		// decides what the process does.
-		//
-		// The panic is caught by parseArgs, so it has to happen on the
-		// goroutine that parses. kong calls Exit from a hook, and it does
-		// so on that goroutine today; a kong that exits from another one
-		// would take the process down with it.
-		kong.Exit(func(code int) { panic(exitRequest{code: code}) }),
-		kong.BindTo(ctx, (*context.Context)(nil)),
-	)
+	parser, err := newParser(target, app, ctx)
 	if err != nil {
 		stop()
 		return nil, &Error{Code: ExitInternal, Err: err}
@@ -276,6 +256,42 @@ func Parse(args []string, target any, app App) (*Command, error) {
 	}
 
 	return &Command{Context: kctx, Logger: logger, Ctx: ctx, Stop: stop}, nil
+}
+
+// newParser builds the kong parser for the command line.
+//
+// The list of levels and formats it accepts is the one the logger has, so
+// the two cannot drift apart.
+func newParser(target any, app App, ctx context.Context) (*kong.Kong, error) {
+	stdout := app.Stdout
+	if stdout == nil {
+		stdout = os.Stdout
+	}
+	stderr := app.Stderr
+	if stderr == nil {
+		stderr = os.Stderr
+	}
+	v := app.Version
+	if v == "" {
+		v = Version
+	}
+
+	return kong.New(target,
+		kong.Name(app.Name),
+		kong.Description(app.Description),
+		kong.Vars{"prefix": app.EnvPrefix, "version": versionLine(app.Name, v)},
+		kong.Writers(stdout, stderr),
+		// kong asks the process to exit when it printed the help or the
+		// version. The request is turned into an error so that the caller
+		// decides what the process does.
+		//
+		// The panic is caught by parseArgs, so it has to happen on the
+		// goroutine that parses. kong calls Exit from a hook, and it does
+		// so on that goroutine today; a kong that exits from another one
+		// would take the process down with it.
+		kong.Exit(func(code int) { panic(exitRequest{code: code}) }),
+		kong.BindTo(ctx, (*context.Context)(nil)),
+	)
 }
 
 // versionLine is what the --version flag prints.
@@ -332,15 +348,6 @@ func parseArgs(parser *kong.Kong, args []string) (ctx *kong.Context, err error) 
 
 // defaultEnvFiles are the files loaded when App.EnvFiles is nil.
 var defaultEnvFiles = []string{".env.local", ".env"}
-
-// envFiles returns the files to load: the default when the list is nil,
-// and the list itself otherwise. An empty list loads nothing.
-func envFiles(files []string) []string {
-	if files == nil {
-		return defaultEnvFiles
-	}
-	return files
-}
 
 // loadEnv loads the files into the process environment.
 //

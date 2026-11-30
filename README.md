@@ -158,6 +158,12 @@ if err != nil {
 defer cmd.Stop()
 ```
 
+`cli.Globals` has to be embedded in the **root** command struct, and
+`Globals` has to point at that copy. kong fills the globals in the struct
+it parses, so a copy in a subcommand is filled instead of this one — and
+the logging options would be ignored without a word. `Parse` notices that
+and says so.
+
 A one-shot tool runs the command and exits with a code from the table
 above:
 
@@ -223,8 +229,8 @@ func (s *serveCmd) Run(ctx context.Context, c *CLI, logger *slog.Logger) error {
 }
 ```
 
-Both of these are in the packages as runnable examples, so they cannot
-drift away from the code.
+The programs above are in the packages as runnable examples, so they
+cannot drift away from the code.
 
 
 ## Requirements

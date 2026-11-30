@@ -604,33 +604,46 @@ func TestAnErrorWithoutACauseStillHasAMessage(t *testing.T) {
 func TestTheEnumAndTheLevelsAgree(t *testing.T) {
 	typ := reflect.TypeOf(Globals{})
 
-	for field, parse := range map[string]func(string) error{
-		"LogLevel": func(s string) error {
-			_, err := logging.ParseLevel(s)
-			return err
-		},
-		"LogFormat": func(s string) error {
-			_, err := logging.ParseFormat(s)
-			return err
-		},
-	} {
-		t.Run(field, func(t *testing.T) {
-			f, ok := typ.FieldByName(field)
-			if !ok {
-				t.Fatalf("the struct has no field %s", field)
-			}
-			for _, value := range enumValues(t, f.Tag.Get("kong")) {
-				if err := parse(value); err != nil {
-					t.Errorf("the command line accepts %q but the logger does not: %v", value, err)
-				}
-			}
-		})
+	levels := enumValues(t, field(t, typ, "LogLevel"))
+	if got, want := strings.Join(levels, ", "), logging.Levels; got != want {
+		t.Errorf("the command line accepts %q, the logger accepts %q", got, want)
+	}
+
+	formats := enumValues(t, field(t, typ, "LogFormat"))
+	if got, want := strings.Join(formats, ", "), logging.Formats; got != want {
+		t.Errorf("the command line accepts %q, the logger accepts %q", got, want)
+	}
+
+	// Every value the command line takes has to be one the logger takes,
+	// and the message the logger prints has to name them all: a message
+	// that leaves one out tells the user it does not work.
+	for _, value := range levels {
+		if _, err := logging.ParseLevel(value); err != nil {
+			t.Errorf("the command line accepts %q but the logger does not: %v", value, err)
+		}
+	}
+	_, err := logging.ParseLevel("nope")
+	for _, value := range levels {
+		if !strings.Contains(err.Error(), value) {
+			t.Errorf("the message %q does not name %q", err, value)
+		}
 	}
 }
 
-// enumValues reads the values of an enum='a,b,c' tag.
-func enumValues(t *testing.T, tag string) []string {
+// field returns the struct field with the given name.
+func field(t *testing.T, typ reflect.Type, name string) reflect.StructField {
 	t.Helper()
+	f, ok := typ.FieldByName(name)
+	if !ok {
+		t.Fatalf("the struct has no field %s", name)
+	}
+	return f
+}
+
+// enumValues reads the values of an enum='a,b,c' tag.
+func enumValues(t *testing.T, f reflect.StructField) []string {
+	t.Helper()
+	tag := f.Tag.Get("kong")
 	const prefix = "enum='"
 	start := strings.Index(tag, prefix)
 	if start == -1 {

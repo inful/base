@@ -154,6 +154,35 @@ func TestSetupInstallsTheDefaultLogger(t *testing.T) {
 	}
 }
 
+func TestTheLevelsListMatchesTheSwitch(t *testing.T) {
+	// Everything the list names has to be accepted, and everything the
+	// switch accepts has to be in the list: they are two ways of writing
+	// the same thing down.
+	for _, value := range strings.Split(Levels, ", ") {
+		if _, err := ParseLevel(value); err != nil {
+			t.Errorf("the list names %q but the switch does not accept it: %v", value, err)
+		}
+	}
+	for _, level := range []Level{LevelDebug, LevelInfo, LevelWarn, LevelError} {
+		if !strings.Contains(Levels, string(level)) {
+			t.Errorf("the switch accepts %q but the list does not name it", level)
+		}
+	}
+}
+
+func TestTheFormatsListMatchesTheSwitch(t *testing.T) {
+	for _, value := range strings.Split(Formats, ", ") {
+		if _, err := ParseFormat(value); err != nil {
+			t.Errorf("the list names %q but the switch does not accept it: %v", value, err)
+		}
+	}
+	for _, format := range []Format{FormatText, FormatJSON} {
+		if !strings.Contains(Formats, string(format)) {
+			t.Errorf("the switch accepts %q but the list does not name it", format)
+		}
+	}
+}
+
 func TestErrorAttr(t *testing.T) {
 	if got := Error(nil).Value.String(); got != "" {
 		t.Errorf("Error(nil) = %q, want the empty string", got)
