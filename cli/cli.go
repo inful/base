@@ -70,6 +70,16 @@ type App struct {
 	// Globals receives the parsed logging options. It must be the address
 	// of the Globals field embedded in the target struct.
 	Globals *Globals
+	// Parent is the context the command line is bound to.
+	//
+	// A nil value means the standard of the family: the process stops
+	// when it receives SIGINT or SIGTERM.
+	//
+	// A value means the application owns the life of the process. The
+	// context is a child of it, so cancelling the parent stops the
+	// command, and the application is the one that handles the signals it
+	// cares about.
+	Parent context.Context
 	// EnvFiles are the .env files loaded before the command line is
 	// parsed. A nil list loads .env.local and then .env; an empty list
 	// loads nothing.
@@ -88,13 +98,13 @@ type Command struct {
 	Context *kong.Context
 	// Logger is built from the parsed logging options.
 	Logger *slog.Logger
-	// Ctx is cancelled when the process receives SIGINT or SIGTERM.
+	// Ctx is the context the commands receive. It is cancelled when the
+	// process receives SIGINT or SIGTERM, and when the application
+	// cancels the context it gave to Parse.
 	Ctx context.Context
-	// Stop cancels Ctx and releases the signal handler. Call it with
-	// defer.
-	//
-	// Cancelling Ctx is the way a tool stops itself without waiting for
-	// a signal: the runners that were given Ctx see it and wind down.
+	// Stop cancels Ctx. When Parse created the context, it also releases
+	// the signal handler. It never cancels the context the application
+	// supplied: that one belongs to the application.
 	Stop context.CancelFunc
 }
 
@@ -157,10 +167,15 @@ var ErrExited = errors.New("cli: the command line asked to exit")
 // Parse parses args into target and returns the ready-to-run command.
 //
 // Parse loads the .env files, installs the standard flags, the app name
-// and description, the version, the environment variable prefix and the
-// signal-aware context. A command line that cannot be parsed is reported
-// on stderr in the format every tool in the family uses, and returned
-// with the ExitUsage code.
+// and description, the version and the environment variable prefix, and
+// binds the context the commands receive.
+//
+// The context is the one the application gives it through App.Parent. A
+// nil App.Parent gives the standard of the family: a context that is
+// cancelled when the process receives SIGINT or SIGTERM.
+//
+// A command line that cannot be parsed is reported on stderr in the format
+// every tool in the family uses, and returned with the ExitUsage code.
 //
 // The target must be a pointer to the root command struct, which embeds
 // Globals.
@@ -186,7 +201,7 @@ func Parse(args []string, target any, app App) (*Command, error) {
 		version = Version
 	}
 
-	ctx, stop := lifecycle.SignalContext(context.Background())
+	ctx, stop := processContext(app.Parent)
 
 	parser, err := kong.New(target,
 		kong.Name(app.Name),
@@ -223,6 +238,22 @@ func Parse(args []string, target any, app App) (*Command, error) {
 	}
 
 	return &Command{Context: kctx, Logger: logger, Ctx: ctx, Stop: stop}, nil
+}
+
+// processContext returns the context the command line is bound to, and the
+// function that stops it.
+//
+// A nil parent means the standard of the family: the context is cancelled
+// when the process receives SIGINT or SIGTERM.
+//
+// A parent means the application owns the life of the process. The context
+// is a child of it, so cancelling the parent stops the command, and the
+// application is the one that decides what the signals do.
+func processContext(parent context.Context) (context.Context, context.CancelFunc) {
+	if parent == nil {
+		return lifecycle.SignalContext(context.Background())
+	}
+	return context.WithCancel(parent)
 }
 
 // exitRequest is the value kong's exit function panics with.

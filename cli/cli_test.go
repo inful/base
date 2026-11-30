@@ -318,6 +318,87 @@ func TestAServeSubcommandCanSuperviseAServiceItself(t *testing.T) {
 	}
 }
 
+// TestTheApplicationOwnsTheProcessContext checks that a context the
+// application supplies is the one the command is bound to. Cancelling it
+// stops the command, and no signal is involved: the application handles
+// the signals it cares about.
+func TestTheApplicationOwnsTheProcessContext(t *testing.T) {
+	var c testCLI
+	c.Serve.started = make(chan struct{})
+	c.Serve.stopped = make(chan struct{})
+
+	parent, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var stdout, stderr strings.Builder
+	cmd, err := Parse([]string{"serve"}, &c, App{
+		Name:    "testtool",
+		Globals: &c.Globals,
+		Parent:  parent,
+		Stdout:  &stdout,
+		Stderr:  &stderr,
+	})
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	defer cmd.Stop()
+
+	done := make(chan error, 1)
+	go func() { done <- cmd.Context.Run(&c, cmd.Logger) }()
+
+	select {
+	case <-c.Serve.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the serve command did not start")
+	}
+
+	// The application stops the process.
+	cancel()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Errorf("the serve command returned %v, want nil", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the serve command did not return")
+	}
+
+	select {
+	case <-c.Serve.stopped:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the runner was not stopped")
+	}
+}
+
+// TestStopDoesNotTouchTheContextOfTheApplication is the other half of the
+// ownership: Stop belongs to the command, not to the application.
+func TestStopDoesNotTouchTheContextOfTheApplication(t *testing.T) {
+	parent, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var c testCLI
+	var stdout, stderr strings.Builder
+	cmd, err := Parse(nil, &c, App{
+		Name:    "testtool",
+		Globals: &c.Globals,
+		Parent:  parent,
+		Stdout:  &stdout,
+		Stderr:  &stderr,
+	})
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+
+	cmd.Stop()
+	if err := parent.Err(); err != nil {
+		t.Errorf("the context of the application was cancelled: %v", err)
+	}
+	if cmd.Ctx.Err() == nil {
+		t.Error("the context of the command is still alive")
+	}
+}
+
 func TestExitCode(t *testing.T) {
 	cases := []struct {
 		name string

@@ -155,6 +155,25 @@ func run(args []string, stdout, stderr io.Writer) int {
 }
 ```
 
+The application owns the life of the process. With no `Parent`, `cli.Parse`
+gives the standard of the family: a context that is cancelled when the
+process receives SIGINT or SIGTERM. An application that wants to own that
+lifetime — to handle a signal itself, to run inside another program, or to
+stop for a reason of its own — passes its own context:
+
+```go
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+
+	cmd, err := cli.Parse(args, &c, cli.App{
+		Parent: ctx,
+		// …
+	})
+```
+
+The context the commands receive is a child of that one, so cancelling it
+stops the command, and `cmd.Stop` never touches it.
+
 A long-running service adds `lifecycle`:
 
 ```go
