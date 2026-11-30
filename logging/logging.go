@@ -1,0 +1,156 @@
+// Package logging builds the logger that every tool in this family writes
+// to, and fixes the names of the fields that go into it.
+//
+// The tools all log with log/slog. What differed was the setup: each
+// project wrote its own few lines, and they disagreed about the format,
+// the level, and the name of the level. This package is the one place that
+// decides, so a log query written for one tool works for all of them.
+package logging
+
+import (
+	"fmt"
+	"io"
+	"log/slog"
+	"net/url"
+	"strings"
+)
+
+// Format is the shape of one log line.
+type Format string
+
+const (
+	// FormatText writes one key=value pair per line. It is the default
+	// because a human reads it at a terminal.
+	FormatText Format = "text"
+	// FormatJSON writes one JSON object per line. It is the shape a log
+	// shipper wants.
+	FormatJSON Format = "json"
+)
+
+// Level is the lowest severity that is written.
+type Level string
+
+const (
+	LevelDebug Level = "debug"
+	LevelInfo  Level = "info"
+	LevelWarn  Level = "warn"
+	LevelError Level = "error"
+)
+
+// ParseFormat maps s to a Format. The empty string is FormatText.
+//
+// An unknown value is an error: a typo in a log format must not silently
+// change the shape of the output of a running service.
+func ParseFormat(s string) (Format, error) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "", string(FormatText):
+		return FormatText, nil
+	case string(FormatJSON):
+		return FormatJSON, nil
+	default:
+		return "", fmt.Errorf("logging: format must be %q or %q, got %q", FormatText, FormatJSON, s)
+	}
+}
+
+// ParseLevel maps s to a Level. The empty string is LevelInfo.
+//
+// "warning" is accepted as a spelling of "warn".
+func ParseLevel(s string) (Level, error) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "", string(LevelInfo):
+		return LevelInfo, nil
+	case string(LevelDebug):
+		return LevelDebug, nil
+	case string(LevelWarn), "warning":
+		return LevelWarn, nil
+	case string(LevelError):
+		return LevelError, nil
+	default:
+		return "", fmt.Errorf("logging: level must be one of debug, info, warn, error, got %q", s)
+	}
+}
+
+// slogLevel maps a Level to the slog level that writes it.
+func slogLevel(l Level) slog.Level {
+	switch l {
+	case LevelDebug:
+		return slog.LevelDebug
+	case LevelWarn:
+		return slog.LevelWarn
+	case LevelError:
+		return slog.LevelError
+	default:
+		return slog.LevelInfo
+	}
+}
+
+// New returns a logger that writes to w.
+//
+// format is "text" or "json"; the empty string means text.
+// level is "debug", "info", "warn" or "error"; the empty string means info.
+// An unknown value is an error.
+func New(w io.Writer, format, level string) (*slog.Logger, error) {
+	f, err := ParseFormat(format)
+	if err != nil {
+		return nil, err
+	}
+	l, err := ParseLevel(level)
+	if err != nil {
+		return nil, err
+	}
+
+	opts := &slog.HandlerOptions{Level: slogLevel(l)}
+	if f == FormatJSON {
+		return slog.New(slog.NewJSONHandler(w, opts)), nil
+	}
+	return slog.New(slog.NewTextHandler(w, opts)), nil
+}
+
+// Setup is New plus installing the logger as slog.Default.
+//
+// It is the only function in this package that changes global state.
+func Setup(w io.Writer, format, level string) (*slog.Logger, error) {
+	logger, err := New(w, format, level)
+	if err != nil {
+		return nil, err
+	}
+	slog.SetDefault(logger)
+	return logger, nil
+}
+
+// The names of the fields that the tools in this family write. They are
+// fixed here so that a log query written for one tool works for all of
+// them.
+const (
+	KeyMethod     = "method"
+	KeyPath       = "path"
+	KeyStatus     = "status"
+	KeyDuration   = "duration"
+	KeyRequestID  = "request_id"
+	KeyUserAgent  = "user_agent"
+	KeyRemoteAddr = "remote_addr"
+	KeyError      = "error"
+)
+
+// Error returns the attribute that carries an error. A nil error is the
+// empty string, so the field is never missing from a log line.
+func Error(err error) slog.Attr {
+	if err == nil {
+		return slog.String(KeyError, "")
+	}
+	return slog.String(KeyError, err.Error())
+}
+
+// RedactURL removes the credentials from a URL. A URL that cannot be parsed
+// is returned as it is.
+//
+// A repository URL is the one field where an operator puts a token, and a
+// log line ends up in a log collector and in the answer of an MCP server.
+func RedactURL(u string) string {
+	parsed, err := url.Parse(u)
+	if err != nil || parsed.User == nil {
+		return u
+	}
+	parsed.User = nil
+	return parsed.String()
+}

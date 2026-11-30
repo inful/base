@@ -1,0 +1,180 @@
+package logging
+
+import (
+	"bytes"
+	"errors"
+	"log/slog"
+	"strings"
+	"testing"
+)
+
+func TestParseFormat(t *testing.T) {
+	cases := []struct {
+		in      string
+		want    Format
+		wantErr bool
+	}{
+		{in: "", want: FormatText},
+		{in: "text", want: FormatText},
+		{in: "TEXT", want: FormatText},
+		{in: "  text  ", want: FormatText},
+		{in: "json", want: FormatJSON},
+		{in: "JSON", want: FormatJSON},
+		{in: "yaml", wantErr: true},
+		{in: "jsonl", wantErr: true},
+	}
+
+	for _, c := range cases {
+		got, err := ParseFormat(c.in)
+		if c.wantErr {
+			if err == nil {
+				t.Errorf("ParseFormat(%q) = %q, want an error", c.in, got)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("ParseFormat(%q) returned error: %v", c.in, err)
+			continue
+		}
+		if got != c.want {
+			t.Errorf("ParseFormat(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+func TestParseLevel(t *testing.T) {
+	cases := []struct {
+		in      string
+		want    Level
+		wantErr bool
+	}{
+		{in: "", want: LevelInfo},
+		{in: "debug", want: LevelDebug},
+		{in: "DEBUG", want: LevelDebug},
+		{in: "info", want: LevelInfo},
+		{in: "warn", want: LevelWarn},
+		{in: "warning", want: LevelWarn},
+		{in: "  Warning ", want: LevelWarn},
+		{in: "error", want: LevelError},
+		{in: "verbose", wantErr: true},
+		{in: "fatal", wantErr: true},
+	}
+
+	for _, c := range cases {
+		got, err := ParseLevel(c.in)
+		if c.wantErr {
+			if err == nil {
+				t.Errorf("ParseLevel(%q) = %q, want an error", c.in, got)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("ParseLevel(%q) returned error: %v", c.in, err)
+			continue
+		}
+		if got != c.want {
+			t.Errorf("ParseLevel(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+func TestNewWritesTheChosenFormat(t *testing.T) {
+	t.Run("text", func(t *testing.T) {
+		var buf bytes.Buffer
+		logger, err := New(&buf, "text", "info")
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		logger.Info("hello", slog.String("k", "v"))
+		out := buf.String()
+		if !strings.Contains(out, "msg=hello") {
+			t.Errorf("text output = %q, want it to contain %q", out, "msg=hello")
+		}
+		if strings.HasPrefix(strings.TrimSpace(out), "{") {
+			t.Errorf("text output = %q, want it not to look like JSON", out)
+		}
+	})
+
+	t.Run("json", func(t *testing.T) {
+		var buf bytes.Buffer
+		logger, err := New(&buf, "json", "info")
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		logger.Info("hello", slog.String("k", "v"))
+		out := strings.TrimSpace(buf.String())
+		if !strings.HasPrefix(out, "{") || !strings.Contains(out, `"msg":"hello"`) {
+			t.Errorf("json output = %q, want it to contain %q", out, `"msg":"hello"`)
+		}
+	})
+}
+
+func TestNewDropsEventsBelowTheLevel(t *testing.T) {
+	var buf bytes.Buffer
+	logger, err := New(&buf, "text", "warn")
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	logger.Info("dropped")
+	logger.Debug("dropped")
+	logger.Warn("kept")
+
+	out := buf.String()
+	if strings.Contains(out, "dropped") {
+		t.Errorf("output = %q, want the info and debug events dropped", out)
+	}
+	if !strings.Contains(out, "kept") {
+		t.Errorf("output = %q, want it to contain the warn event", out)
+	}
+}
+
+func TestNewRejectsUnknownFormatAndLevel(t *testing.T) {
+	var buf bytes.Buffer
+	if _, err := New(&buf, "yaml", "info"); err == nil {
+		t.Error("New with an unknown format returned no error")
+	}
+	if _, err := New(&buf, "text", "verbose"); err == nil {
+		t.Error("New with an unknown level returned no error")
+	}
+}
+
+func TestSetupInstallsTheDefaultLogger(t *testing.T) {
+	previous := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	var buf bytes.Buffer
+	logger, err := Setup(&buf, "text", "info")
+	if err != nil {
+		t.Fatalf("Setup: %v", err)
+	}
+	if slog.Default() != logger {
+		t.Error("Setup did not install the logger as slog.Default")
+	}
+}
+
+func TestErrorAttr(t *testing.T) {
+	if got := Error(nil).Value.String(); got != "" {
+		t.Errorf("Error(nil) = %q, want the empty string", got)
+	}
+	if got := Error(errors.New("boom")).Value.String(); got != "boom" {
+		t.Errorf("Error(err) = %q, want %q", got, "boom")
+	}
+}
+
+func TestRedactURL(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{in: "https://example.com/repo.git", want: "https://example.com/repo.git"},
+		{in: "https://user:token@example.com/repo.git", want: "https://example.com/repo.git"},
+		{in: "https://token@example.com/repo.git", want: "https://example.com/repo.git"},
+		{in: "not a url at all", want: "not a url at all"},
+	}
+
+	for _, c := range cases {
+		if got := RedactURL(c.in); got != c.want {
+			t.Errorf("RedactURL(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
