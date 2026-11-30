@@ -92,18 +92,25 @@ logger.Info("request",
 ```
 
 `logging.RedactURL` strips the credentials from a URL before it reaches a
-log line.
+log line: the userinfo is removed, and the query string and the fragment
+are dropped, because a token is often in one of them.
 
 The command line is not the only place a level comes from. A tool that
 reads one from a configuration file checks it with `logging.ParseLevel` and
 `logging.ParseFormat`, which refuse a value they do not know:
 
 ```go
-level, err := logging.ParseLevel(cfg.Log.Level)
-if err != nil {
-    return fmt.Errorf("the log level in the configuration: %w", err)
+func newLogger(cfg Config) (*slog.Logger, error) {
+    level, err := logging.ParseLevel(cfg.Log.Level)
+    if err != nil {
+        return nil, fmt.Errorf("the log level in the configuration: %w", err)
+    }
+    format, err := logging.ParseFormat(cfg.Log.Format)
+    if err != nil {
+        return nil, fmt.Errorf("the log format in the configuration: %w", err)
+    }
+    return logging.New(os.Stderr, string(format), string(level))
 }
-logger := logging.New(os.Stderr, string(format), string(level))
 ```
 
 ## lifecycle
@@ -135,14 +142,14 @@ get to close up shop properly.
 by cancelling its context, so the shutdown is in two phases. The
 cancellation asks the runners to stop; they get `StopTimeout` to do it on
 their own; the ones that did not are stopped the hard way, by calling their
+`Stop` function.
+
 **The whole shutdown shares one deadline**, `ShutdownTimeout` — twenty
 seconds by default. The grace period, the `Stop` functions and the last
 wait all fit inside it, so the phases do not add up. A container that gives
 the process thirty seconds to stop has room for it. A runner that the hard
 stop released is a clean shutdown; a runner that did not stop even then is
 reported, and the process exits non-zero.
-
-`Stop` function.
 
 `Stop` is what makes that work. It must close the thing the runner is
 blocked on — the listener, the channel, the select — and it must be safe to
@@ -245,7 +252,6 @@ func (s *serveCmd) Run(ctx context.Context, c *CLI, logger *slog.Logger) error {
 
 The programs above are in the packages as runnable examples, so they
 cannot drift away from the code.
-
 
 ## Requirements
 

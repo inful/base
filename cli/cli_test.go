@@ -701,10 +701,11 @@ func TestTheReadmeHasTheSameList(t *testing.T) {
 	text := string(readme)
 
 	for _, list := range []string{logging.Levels, logging.Formats} {
-		// The README writes the values with a bar between them.
-		want := strings.ReplaceAll(list, ", ", "|")
-		if !strings.Contains(text, want) {
-			t.Errorf("the README does not have the list %q", want)
+		// The README writes the values with a bar between them, the
+		// logger with a comma. Either spelling is the same list.
+		withBars := strings.ReplaceAll(list, ", ", "|")
+		if !strings.Contains(text, withBars) && !strings.Contains(text, list) {
+			t.Errorf("the README does not have the list %q", list)
 		}
 	}
 }

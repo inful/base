@@ -7,7 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 
 	"github.com/inful/base/cli"
 	"github.com/inful/base/logging"
@@ -130,6 +133,40 @@ func ExampleApp() {
 	fmt.Print(stdout.String())
 	// Output:
 	// mytool v1.2.3
+}
+
+// ExampleApp_parent shows a tool that owns the life of the process: it
+// gives Parse its own context, and the commands get a child of it. The
+// application decides when the process ends.
+func ExampleApp_parent() {
+	var c CLI
+	var stdout, stderr strings.Builder
+
+	// The application owns the life of the process: it builds the context
+	// and hands it over, and the commands get a child of it.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	cmd, err := cli.Parse([]string{"run"}, &c, cli.App{
+		Name:     "mytool",
+		Parent:   ctx,
+		Globals:  &c.Globals,
+		EnvFiles: []string{},
+		Stdout:   &stdout,
+		Stderr:   &stderr,
+	})
+	if err != nil {
+		fmt.Println("error:", err)
+		return
+	}
+	defer cmd.Stop()
+
+	// The application stops the process. The command sees it, because its
+	// context is a child of this one.
+	stop()
+	fmt.Println("the command's context is done:", cmd.Ctx.Err() != nil)
+	// Output:
+	// the command's context is done: true
 }
 
 func ExampleErrorf() {
