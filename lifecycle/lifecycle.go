@@ -6,6 +6,13 @@
 // Every project in this family wrote its own version of this: ten copies
 // of signal.NotifyContext and three different shutdown strategies, none of
 // which agreed on when a failure should stop the process.
+//
+// A goroutine cannot be killed, so a runner cannot be forced to stop by
+// cancelling its context. What a runner can be made to do is release the
+// thing it is blocked on: a listener, a channel, a select. That is what
+// the Stop function is for. The shutdown is therefore in two phases. The
+// cancellation asks the runners to stop; the Stop functions make the ones
+// that did not stop actually stop.
 package lifecycle
 
 import (
@@ -21,9 +28,13 @@ import (
 	"golang.org/x/sync/errgroup"
 )
 
-// defaultShutdownTimeout bounds a shutdown that does not say how long it
-// may take.
-const defaultShutdownTimeout = 30 * time.Second
+const (
+	// defaultStopTimeout is how long the runners get to stop on their own
+	// after the cancellation.
+	defaultStopTimeout = 10 * time.Second
+	// defaultShutdownTimeout is the deadline for the Stop functions.
+	defaultShutdownTimeout = 20 * time.Second
+)
 
 // SignalContext returns a context that is cancelled when the process
 // receives SIGINT or SIGTERM, and a function that stops the handler and
@@ -60,13 +71,20 @@ func Shutdown(ctx context.Context, fns ...func(context.Context) error) error {
 type Runner struct {
 	// Name identifies the runner in the logs and in the error it produces.
 	Name string
-	// Run blocks until ctx is done or the runner fails. A runner that
-	// returns nil has nothing left to do. A nil Run means the runner only
-	// holds resources that have to be released.
+	// Run blocks until the runner is stopped. It should return when the
+	// context is done, and it must not wait for its own Stop.
 	Run func(context.Context) error
-	// Close releases what the runner holds. It is called during the
-	// shutdown, after every runner has stopped. It may be nil.
-	Close func(context.Context) error
+	// Stop releases what the runner holds and unblocks Run.
+	//
+	// Stop is called once, in reverse order, after the runners have had
+	// their grace period. It must be safe to call while Run is executing,
+	// and it must unblock Run: that is what makes a runner that ignores
+	// its context stoppable. Closing the listener a server is blocked on
+	// is the shape of it.
+	//
+	// A runner with no Run only has a Stop: it holds something that has
+	// to be released and it runs nothing.
+	Stop func(context.Context) error
 }
 
 // App is a long-running service.
@@ -75,7 +93,12 @@ type App struct {
 	Logger *slog.Logger
 	// Runners are the units of work that run at the same time.
 	Runners []Runner
-	// ShutdownTimeout bounds the whole shutdown. The default is 30 seconds.
+	// StopTimeout is how long the runners get to stop on their own after
+	// the cancellation, before they are stopped the hard way. The default
+	// is 10 seconds.
+	StopTimeout time.Duration
+	// ShutdownTimeout is the deadline for the Stop functions. The default
+	// is 20 seconds.
 	ShutdownTimeout time.Duration
 }
 
@@ -83,22 +106,19 @@ type App struct {
 // runner fails.
 //
 // The runners start at the same time. The first runner that fails cancels
-// the others. Run then waits for all of them to return, and calls the Close
-// function of each runner in reverse order under one deadline.
+// the others and is reported with its name; the app decides what to exit
+// with. The runners that were cancelled get to close up shop properly.
 //
-// The order of the runners is the order they start in, so the Close
+// The order of the runners is the order they start in, so the Stop
 // functions run from the last runner to the first. Put what has to stop
 // first at the end of the list.
 //
-// A runner must return when the context is done. It must not wait for its
-// own Close: the Close functions run after every runner has returned, and a
-// runner that waits for them waits forever.
-//
-// The deadline bounds the Close functions only. A runner that ignores its
-// context holds the shutdown for as long as it likes.
-//
-// The first failure is the one that is reported. The errors of the runners
-// that failed after it are not.
+// The shutdown is in two phases. The cancellation asks the runners to
+// stop. They get StopTimeout to do it on their own. The ones that did not
+// are stopped the hard way: their Stop function is called, which closes
+// whatever they were blocked on. A runner that had to be stopped this way
+// is reported, because a process that could not shut itself down cleanly
+// is not a process that shut down cleanly.
 //
 // A cancellation is not a failure: Run returns nil when the context was
 // cancelled. Any other error is returned with the name of the runner that
@@ -127,24 +147,73 @@ func Run(ctx context.Context, app App) error {
 		})
 	}
 
-	runErr := group.Wait()
-
-	timeout := app.ShutdownTimeout
-	if timeout <= 0 {
-		timeout = defaultShutdownTimeout
+	stopTimeout := app.StopTimeout
+	if stopTimeout <= 0 {
+		stopTimeout = defaultStopTimeout
 	}
+	shutdownTimeout := app.ShutdownTimeout
+	if shutdownTimeout <= 0 {
+		shutdownTimeout = defaultShutdownTimeout
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- group.Wait() }()
+
+	// The grace period starts when the runners are asked to stop: the
+	// process was interrupted, a runner failed, or they all finished. It
+	// must not start when Run is called, or a service that runs for days
+	// would be stopped the hard way ten seconds after it started.
+	<-groupCtx.Done()
+
+	// First phase: the cancellation asks the runners to stop, and they get
+	// a grace period to do it on their own.
+	runErr, stopped := wait(done, stopTimeout)
+
+	var forced error
+	if !stopped {
+		logger.Error("the runners did not stop in time, stopping them the hard way",
+			slog.Duration("timeout", stopTimeout))
+		forced = fmt.Errorf("the runners did not stop within %s", stopTimeout)
+	}
+
+	// Second phase: the Stop functions close what the runners are blocked
+	// on. For the runners that did stop, this releases what they hold.
+	//
 	// The deadline must not come from the context that was just cancelled:
 	// it would have expired before the first call.
-	shutdownCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), timeout)
+	shutdownCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), shutdownTimeout)
 	defer stop()
 
-	closers := make([]func(context.Context) error, 0, len(app.Runners))
+	stops := make([]func(context.Context) error, 0, len(app.Runners))
 	for _, runner := range app.Runners {
-		if runner.Close != nil {
-			closers = append(closers, runner.Close)
+		if runner.Stop != nil {
+			stops = append(stops, runner.Stop)
 		}
 	}
-	shutdownErr := Shutdown(shutdownCtx, closers...)
+	stopErr := Shutdown(shutdownCtx, stops...)
 
-	return errors.Join(runErr, shutdownErr)
+	if !stopped {
+		// The runners that were stuck had their Stop called; give them the
+		// chance to return now.
+		if err, ok := wait(done, stopTimeout); ok {
+			runErr = err
+		} else {
+			logger.Error("the runners did not stop even after they were stopped the hard way")
+		}
+	}
+
+	return errors.Join(runErr, stopErr, forced)
+}
+
+// wait waits for the runners to return, up to the timeout. It reports
+// whether they returned.
+func wait(done <-chan error, timeout time.Duration) (error, bool) {
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case err := <-done:
+		return err, true
+	case <-timer.C:
+		return nil, false
+	}
 }

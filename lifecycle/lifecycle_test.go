@@ -106,7 +106,7 @@ func TestRunReturnsWhenTheContextIsCancelled(t *testing.T) {
 	}
 }
 
-func TestRunClosesTheRunnersInReverseOrder(t *testing.T) {
+func TestRunStopsTheRunnersInReverseOrder(t *testing.T) {
 	var mu sync.Mutex
 	var order []string
 
@@ -127,7 +127,7 @@ func TestRunClosesTheRunnersInReverseOrder(t *testing.T) {
 			<-ctx.Done()
 			return ctx.Err()
 		}
-		app.Runners[i].Close = func(context.Context) error {
+		app.Runners[i].Stop = func(context.Context) error {
 			mu.Lock()
 			defer mu.Unlock()
 			order = append(order, name)
@@ -150,11 +150,11 @@ func TestRunClosesTheRunnersInReverseOrder(t *testing.T) {
 
 	want := []string{"third", "second", "first"}
 	if len(order) != len(want) {
-		t.Fatalf("closed %v, want %v", order, want)
+		t.Fatalf("stopped %v, want %v", order, want)
 	}
 	for i := range want {
 		if order[i] != want[i] {
-			t.Fatalf("closed %v, want %v", order, want)
+			t.Fatalf("stopped %v, want %v", order, want)
 		}
 	}
 }
@@ -205,18 +205,113 @@ func TestRunNamesTheFailingRunner(t *testing.T) {
 	}
 }
 
-func TestRunClosesARunnerThatHasNoRun(t *testing.T) {
-	closed := false
+func TestRunStopsARunnerThatHasNoRun(t *testing.T) {
+	stopped := false
 	err := Run(context.Background(), App{
 		Runners: []Runner{{
-			Name:  "database",
-			Close: func(context.Context) error { closed = true; return nil },
+			Name: "database",
+			Stop: func(context.Context) error { stopped = true; return nil },
 		}},
 	})
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	if !closed {
-		t.Error("the runner was not closed")
+	if !stopped {
+		t.Error("the runner was not stopped")
+	}
+}
+
+// TestRunStopsARunnerThatIgnoresItsContext is the case a context cannot
+// fix: the runner never looks at it. Its Stop closes the thing it is
+// blocked on, and that is what ends it.
+func TestRunStopsARunnerThatIgnoresItsContext(t *testing.T) {
+	release := make(chan struct{})
+	started := make(chan struct{})
+	stopped := make(chan struct{})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	go func() {
+		<-started
+		cancel()
+	}()
+
+	err := Run(ctx, App{
+		StopTimeout:     50 * time.Millisecond,
+		ShutdownTimeout: time.Second,
+		Runners: []Runner{{
+			Name: "stuck",
+			Run: func(context.Context) error {
+				close(started)
+				<-release // the context is ignored on purpose
+				close(stopped)
+				return nil
+			},
+			Stop: func(context.Context) error {
+				close(release)
+				return nil
+			},
+		}},
+	})
+
+	if err == nil {
+		t.Error("Run = nil, want it to report that a runner had to be stopped the hard way")
+	}
+	select {
+	case <-stopped:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the runner was not stopped")
+	}
+}
+
+// TestRunKeepsTheGracePeriodForTheRunnersThatStopOnTheirOwn makes sure
+// that a well behaved runner is not stopped the hard way: the grace
+// period has to be long enough for it to return on its own.
+func TestRunKeepsTheGracePeriodForTheRunnersThatStopOnTheirOwn(t *testing.T) {
+	forced := make(chan struct{}, 1)
+	started := make(chan struct{})
+	returned := make(chan struct{})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	go func() {
+		<-started
+		cancel()
+	}()
+
+	err := Run(ctx, App{
+		StopTimeout:     5 * time.Second,
+		ShutdownTimeout: time.Second,
+		Runners: []Runner{{
+			Name: "polite",
+			Run: func(ctx context.Context) error {
+				close(started)
+				<-ctx.Done()
+				close(returned)
+				return ctx.Err()
+			},
+			Stop: func(context.Context) error {
+				// The Stop function is always called: it releases what the
+				// runner holds. It was the hard stop only if the runner
+				// was still blocked when it was called.
+				select {
+				case <-returned:
+				default:
+					forced <- struct{}{}
+				}
+				return nil
+			},
+		}},
+	})
+
+	if err != nil {
+		t.Errorf("Run = %v, want nil: the runner stopped on its own", err)
+	}
+	select {
+	case <-forced:
+		t.Error("the runner was stopped the hard way even though it stopped on its own")
+	default:
 	}
 }

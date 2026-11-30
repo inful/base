@@ -87,6 +87,41 @@ logger.Info("request",
 `logging.RedactURL` strips the credentials from a URL before it reaches a
 log line.
 
+## lifecycle
+
+```go
+ctx, stop := lifecycle.SignalContext(context.Background())
+defer stop()
+
+err := lifecycle.Run(ctx, lifecycle.App{
+    Logger: logger,
+    Runners: []lifecycle.Runner{
+        {Name: "http", Run: srv.Run, Stop: srv.Shutdown},
+        {Name: "poller", Run: poller.Run, Stop: poller.Close},
+    },
+})
+```
+
+The runners start at the same time. The first one that fails cancels the
+others, and the error is returned with the name of the runner that produced
+it — so the app decides what to exit with. The runners that were cancelled
+get to close up shop properly.
+
+**A goroutine cannot be killed.** There is no way to force a runner to stop
+by cancelling its context, so the shutdown is in two phases. The
+cancellation asks the runners to stop; they get `StopTimeout` to do it on
+their own; the ones that did not are stopped the hard way, by calling their
+`Stop` function.
+
+`Stop` is what makes that work. It must close the thing the runner is
+blocked on — the listener, the channel, the select — and it must be safe to
+call while `Run` is still executing. `http.Server.Shutdown` is exactly that
+shape. `Stop` is therefore always called, even for a runner that stopped on
+its own, where it releases what the runner holds.
+
+The runners are stopped in the reverse of the order they are listed in, so
+put what has to die first at the end of the list.
+
 ## Requirements
 
 Go 1.26 or newer.

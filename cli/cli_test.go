@@ -11,6 +11,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/inful/base/lifecycle"
 )
 
 type testRunCmd struct {
@@ -269,5 +271,24 @@ func TestErrorfCarriesTheCode(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "config.yaml") {
 		t.Errorf("error = %q, want it to carry the message", err.Error())
+	}
+}
+
+// TestTheExitCodeOfARunnerErrorSurvivesTheWrap checks that the layers
+// compose: a runner that fails with a coded error still decides the exit
+// code of the process, even though lifecycle wraps the error with the
+// name of the runner.
+func TestTheExitCodeOfARunnerErrorSurvivesTheWrap(t *testing.T) {
+	err := lifecycle.Run(context.Background(), lifecycle.App{
+		Runners: []lifecycle.Runner{{
+			Name: "config",
+			Run:  func(context.Context) error { return Errorf(ExitConfig, "the config is broken") },
+		}},
+	})
+	if err == nil {
+		t.Fatal("Run = nil, want the failure of the runner")
+	}
+	if got := ExitCode(err); got != ExitConfig {
+		t.Errorf("exit code = %d, want %d", got, ExitConfig)
 	}
 }
