@@ -65,7 +65,8 @@ did not stop even after it is reported, and the process exits non-zero.
 
 - **A retry helper.** Five projects have near-identical backoff code
   (~790 lines between them). It is the biggest duplication outside the
-  logger and it belongs here, but it has no user in this repository yet.
+  logger and it belongs here, but no tool has asked for it yet and the
+  shape is not agreed on.
 - **Metrics and NATS.** One project uses each. A wrapper around one
   implementation is not a shared library.
 - **A `version` variable per project.** `cli.Version` is set at build time

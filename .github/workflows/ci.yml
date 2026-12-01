@@ -48,7 +48,11 @@ jobs:
       - name: Run tests
         # The race detector runs every test as well, so this one step is
         # the whole gate.
-        run: go test -race ./...
+        #
+        # -count=1: the build cache is restored on every run, and Go
+        # caches the result of a test. Without it a second run of the
+        # same commit can be green without the tests running.
+        run: go test -race -count=1 ./...
 
       - name: Run govulncheck
         # The official Go vulnerability scanner. It reports the

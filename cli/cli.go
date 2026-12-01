@@ -220,6 +220,9 @@ func Parse(args []string, target any, app App) (*Command, error) {
 	// kong reads the name of the binary out of os.Args when it builds the
 	// parser. A program that emptied os.Args would take the library down
 	// with it, so it gets a name for the call.
+	//
+	// os.Args is process-wide, so this touches it for the length of the
+	// call. It only happens when the process has no arguments at all.
 	if len(os.Args) == 0 {
 		saved := os.Args
 		os.Args = []string{app.Name}
@@ -256,9 +259,13 @@ func Parse(args []string, target any, app App) (*Command, error) {
 	}
 
 	// kong writes the defaults into the globals it finds, so an empty
-	// level after the parse means it did not find them. Emptying them
-	// first makes that true even when the application filled them: kong
-	// overwrites whatever was there with its own defaults anyway.
+	// level after the parse means it did not find them: the application
+	// gave Parse a copy that is not the one in the command line. The
+	// logging options would be ignored without a word.
+	//
+	// Emptying them before the parse makes that true even when the
+	// application filled them: kong overwrites whatever was there with
+	// its own defaults anyway.
 	app.Globals.LogLevel = ""
 	app.Globals.LogFormat = ""
 
@@ -273,11 +280,6 @@ func Parse(args []string, target any, app App) (*Command, error) {
 		return nil, &Error{Code: ExitUsage, Err: err}
 	}
 
-	// kong writes the defaults into the globals it finds, so an empty
-	// level means it did not find them: the application gave Parse a copy
-	// that is not the one in the command line. The logging options would
-	// be ignored without a word.
-	//
 	// The fault is in the tool, not in the configuration of the user, so
 	// it is the exit code for anything else.
 	if app.Globals.LogLevel == "" {

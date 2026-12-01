@@ -84,6 +84,9 @@ type Runner struct {
 	// its context stoppable. Closing the listener a server is blocked on
 	// is the shape of it.
 	//
+	// It is called even for a runner that stopped on its own, where it
+	// releases what the runner holds.
+	//
 	// A runner with no Run only has a Stop: it holds something that has
 	// to be released and it runs nothing.
 	Stop func(context.Context) error

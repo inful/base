@@ -6,6 +6,10 @@
 *.out
 *.test
 
+# The .env files of the working directory. The tests read them.
+.env
+.env.local
+
 # Editor and OS
 .DS_Store
 .idea/
