@@ -98,3 +98,6 @@ Every one of these is a decision, not an oversight.
   so a runner that never stops leaves it behind. That is harmless for a
   tool that exits, and a leak for a long-lived process that restarts a
   runner.
+- A runner that ignores its context waits for the whole `StopTimeout`
+  before it is stopped the hard way. A runner that watches the context
+  and ends when it is done stops right away.

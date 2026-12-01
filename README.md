@@ -16,7 +16,7 @@ Why it is shaped this way is in [ARCHITECTURE.md](ARCHITECTURE.md).
 |---|---|---|
 | `base/logging` | builds the `slog` logger, fixes the field names | none |
 | `base/lifecycle` | signal-aware context, concurrent supervision, ordered shutdown | `golang.org/x/sync` |
-| `base/cli` | the kong command line: standard flags, env vars, exit codes, `.env` | `kong`, `godotenv` |
+| `base/cli` | the kong command line: standard flags, env vars, exit codes, `.env` | `kong`, `godotenv`, `base/lifecycle` |
 
 `logging` depends on nothing outside the standard library, so a library
 project can take it without pulling slog into its dependency graph.
@@ -136,6 +136,27 @@ err := lifecycle.Run(ctx, lifecycle.App{
 })
 ```
 
+The runner of a server has to end when the context is done. A runner that
+waits for its `Stop` function instead waits for the grace period to run
+out first — ten seconds by default — and the error it ends with is not a
+failure:
+
+```go
+func (s *Server) Run(ctx context.Context) error {
+    go func() {
+        <-ctx.Done()
+        // The context is done, so the shutdown needs a new one: it has
+        // to be allowed to finish.
+        _ = s.Shutdown(context.WithoutCancel(ctx))
+    }()
+    // A server that was closed on purpose is not a failure.
+    if err := s.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+        return err
+    }
+    return nil
+}
+```
+
 The runners start at the same time. The first one that fails cancels the
 others, and the error is returned with the name of the runner that produced
 it — so the app decides what to exit with. The runners that were cancelled
@@ -237,8 +258,9 @@ err = lifecycle.Run(cmd.Ctx, lifecycle.App{
     Logger: cmd.Logger,
     Runners: []lifecycle.Runner{
         {Name: "worker", Run: worker.Run, Stop: worker.Close},
-        // The server of the application plugs in the same way: its
-        // Stop closes the listener it is blocked on.
+        // The server of the application plugs in the same way. Its
+        // runner has to end when the context is done: see the server
+        // runner above.
         {Name: "http", Run: srv.Run, Stop: srv.Shutdown},
     },
 })

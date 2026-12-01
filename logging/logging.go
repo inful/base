@@ -10,6 +10,7 @@
 package logging
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -111,6 +112,9 @@ func slogLevel(l Level) slog.Level {
 // level is "debug", "info", "warn" or "error"; the empty string means info.
 // An unknown value is an error.
 func New(w io.Writer, format, level string) (*slog.Logger, error) {
+	if w == nil {
+		return nil, errors.New("logging: the writer is nil")
+	}
 	f, err := ParseFormat(format)
 	if err != nil {
 		return nil, err

@@ -130,6 +130,16 @@ func TestNewDropsEventsBelowTheLevel(t *testing.T) {
 	}
 }
 
+func TestNewRejectsANilWriter(t *testing.T) {
+	logger, err := New(nil, "text", "info")
+	if err == nil {
+		t.Fatal("New accepted a writer that is not there")
+	}
+	if logger != nil {
+		t.Errorf("New returned a logger: %v", logger)
+	}
+}
+
 func TestNewRejectsUnknownFormatAndLevel(t *testing.T) {
 	var buf bytes.Buffer
 	if _, err := New(&buf, "yaml", "info"); err == nil {

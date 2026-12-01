@@ -1,5 +1,3 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
-#
 # golangci-lint v2 configuration for base.
 #
 # v2 enables all linters by default; we explicitly enable the ones we

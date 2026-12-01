@@ -362,6 +362,45 @@ func TestRunNeedsACancellableContext(t *testing.T) {
 	}
 }
 
+// TestRunDoesNotReportTheErrorOfARunnerTheHardStopReleased covers the
+// branch where the hard stop released the runner and the runner ended
+// with an error. The hard stop is the designed way to end a runner that
+// ignored its context, so the error is the shutdown, not a failure.
+//
+// A server that is shut down this way says so: http.ErrServerClosed.
+func TestRunDoesNotReportTheErrorOfARunnerTheHardStopReleased(t *testing.T) {
+	release := make(chan struct{})
+	started := make(chan struct{})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	go func() {
+		<-started
+		cancel()
+	}()
+
+	err := Run(ctx, App{
+		StopTimeout:     50 * time.Millisecond,
+		ShutdownTimeout: time.Second,
+		Runners: []Runner{{
+			Name: "stuck",
+			Run: func(context.Context) error {
+				close(started)
+				<-release
+				return errors.New("the server was closed")
+			},
+			Stop: func(context.Context) error {
+				close(release)
+				return nil
+			},
+		}},
+	})
+	if err != nil {
+		t.Errorf("Run = %v, want nil: the hard stop released the runner", err)
+	}
+}
+
 // TestRunReportsARunnerThatFailsWithACancellationOfItsOwn covers a
 // runner that fails with a cancellation while the process is still
 // running. The cancellation is the runner's own, not the shutdown, so it

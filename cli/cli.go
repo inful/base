@@ -217,9 +217,18 @@ var errGlobalsNotFound = errors.New("cli: the globals are not in the command lin
 func Parse(args []string, target any, app App) (*Command, error) {
 	_, stderr := app.streams()
 
+	// kong reads the name of the binary out of os.Args when it builds the
+	// parser. A program that emptied os.Args would take the library down
+	// with it, so it gets a name for the call.
+	if len(os.Args) == 0 {
+		saved := os.Args
+		os.Args = []string{app.Name}
+		defer func() { os.Args = saved }()
+	}
+
 	// A tool that leaves the name out still gets the name of the binary:
 	// the help and the error messages are read by a person.
-	if app.Name == "" {
+	if app.Name == "" && len(os.Args) > 0 && os.Args[0] != "" {
 		app.Name = filepath.Base(os.Args[0])
 	}
 

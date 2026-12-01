@@ -550,6 +550,27 @@ func TestParseFallsBackToTheNameOfTheBinary(t *testing.T) {
 	}
 }
 
+// TestParseWithoutArguments covers a process that has no arguments at
+// all: there is no name of the binary to fall back to, and the tool
+// still starts.
+func TestParseWithoutArguments(t *testing.T) {
+	old := os.Args
+	os.Args = []string{}
+	t.Cleanup(func() { os.Args = old })
+
+	var c testCLI
+	var stdout, stderr strings.Builder
+	cmd, err := Parse(nil, &c, App{
+		Globals: &c.Globals,
+		Stdout:  &stdout,
+		Stderr:  &stderr,
+	})
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	defer cmd.Stop()
+}
+
 // TestParseWithAnEmptyEnvFileListLoadsNothing checks the switch that
 // keeps a tool from reading the working directory: an empty list loads
 // no file at all.
