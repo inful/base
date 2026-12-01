@@ -18,6 +18,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/alecthomas/kong"
 	"github.com/joho/godotenv"
@@ -258,15 +259,24 @@ func Parse(args []string, target any, app App) (*Command, error) {
 	}
 	loadEnv(app.Name, files, stderr)
 
-	// An empty value is not a wrong value: it means the default, the way
-	// the logger reads it. kong refuses an empty value, so the variables
-	// are taken out of the way before the parse.
+	// The environment is read the way the logger reads it: an empty
+	// value is not a wrong value, it means the default, and the case of
+	// the value does not matter. kong refuses both, so the variables are
+	// put in the shape it accepts before the parse.
 	//
 	// This touches the environment of the process, like the .env files
-	// above do. The variable was empty, so nothing reads it differently.
+	// above do.
 	for _, name := range []string{app.EnvPrefix + logLevelEnv, app.EnvPrefix + logFormatEnv} {
-		if value, ok := os.LookupEnv(name); ok && value == "" {
+		value, ok := os.LookupEnv(name)
+		if !ok {
+			continue
+		}
+		if value == "" {
 			_ = os.Unsetenv(name)
+			continue
+		}
+		if lower := strings.ToLower(value); lower != value {
+			_ = os.Setenv(name, lower)
 		}
 	}
 

@@ -126,6 +126,29 @@ func TestParseReadsTheLoggingFlags(t *testing.T) {
 	}
 }
 
+// TestParseAcceptsALoggingVariableInAnyCase covers the rule of the
+// family: the logger reads a level in any case, so the environment does
+// too.
+func TestParseAcceptsALoggingVariableInAnyCase(t *testing.T) {
+	t.Setenv("TESTTOOL_LOG_LEVEL", "INFO")
+	t.Setenv("TESTTOOL_LOG_FORMAT", "JSON")
+
+	var c testCLI
+	var stdout, stderr strings.Builder
+	cmd, err := parse(t, nil, &c, &stdout, &stderr)
+	if err != nil {
+		t.Fatalf("Parse: %v (stderr: %s)", err, stderr.String())
+	}
+	defer cmd.Stop()
+
+	if c.LogLevel != "info" {
+		t.Errorf("LogLevel = %q, want %q", c.LogLevel, "info")
+	}
+	if c.LogFormat != "json" {
+		t.Errorf("LogFormat = %q, want %q", c.LogFormat, "json")
+	}
+}
+
 // TestParseAcceptsAnEmptyLoggingVariable covers the rule of the family:
 // an empty value is not a wrong value, it means the default.
 //

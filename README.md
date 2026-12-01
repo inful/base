@@ -299,4 +299,10 @@ cannot drift away from the code.
 
 ## Requirements
 
-Go 1.26 or newer.
+Go 1.26.11 or newer.
+
+The standard library in the releases before that has two known ways to
+crash an HTTP server — a header race in `net/http` and a race in the
+HPACK encoder — and the tools in this family are HTTP servers. The
+module asks for the same version, so the tools that build on it get it
+too.

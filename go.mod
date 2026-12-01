@@ -1,6 +1,6 @@
 module github.com/inful/base
 
-go 1.26.0
+go 1.26.11
 
 require (
 	github.com/alecthomas/kong v1.17.0
