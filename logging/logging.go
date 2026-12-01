@@ -129,7 +129,9 @@ func New(w io.Writer, format, level string) (*slog.Logger, error) {
 
 // Setup is New plus installing the logger as slog.Default.
 //
-// It is the only function in this package that changes global state.
+// It is the only function in this package that changes global state. It
+// also sends the standard log package through the same logger, so a
+// log.Printf in the tool writes in the same shape as a logger.Info.
 func Setup(w io.Writer, format, level string) (*slog.Logger, error) {
 	logger, err := New(w, format, level)
 	if err != nil {
@@ -159,19 +161,28 @@ func Error(err error) slog.Attr {
 	return slog.String(KeyError, err.Error())
 }
 
-// RedactURL removes the credentials from a URL. A URL that cannot be parsed
-// is returned as it is.
+// unparseableURL is what RedactURL gives back for a URL it cannot
+// parse. The URL itself is not returned: it cannot be cleaned, so it
+// may still hold a credential.
+const unparseableURL = "<unparseable url>"
+
+// RedactURL removes the credentials from a URL.
 //
 // The credentials are the userinfo, and the query string and the fragment
 // are dropped: a token is often in one of them, and a log line does not
 // need them.
+//
+// The path is kept: a token in the path is not removed.
+//
+// A URL that cannot be parsed is replaced by "<unparseable url>". It
+// cannot be cleaned, and it may hold a credential.
 //
 // A repository URL is the one field where an operator puts a token, and a
 // log line ends up in a log collector and in the answer of an MCP server.
 func RedactURL(u string) string {
 	parsed, err := url.Parse(u)
 	if err != nil {
-		return u
+		return unparseableURL
 	}
 	if parsed.User == nil && parsed.RawQuery == "" && parsed.Fragment == "" {
 		// Nothing to take out, and rebuilding the URL would escape the

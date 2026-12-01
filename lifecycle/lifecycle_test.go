@@ -8,18 +8,28 @@ import (
 	"os"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 )
+
+// sendInterrupt sends SIGINT to this process, the way an operator does
+// it. A platform that cannot send an interrupt to itself skips the test.
+func sendInterrupt(t *testing.T) {
+	t.Helper()
+	p, err := os.FindProcess(os.Getpid())
+	if err != nil {
+		t.Fatalf("could not find the process: %v", err)
+	}
+	if err := p.Signal(os.Interrupt); err != nil {
+		t.Skipf("this platform cannot send an interrupt to itself: %v", err)
+	}
+}
 
 func TestSignalContextCancelsOnInterrupt(t *testing.T) {
 	ctx, stop := SignalContext(context.Background())
 	defer stop()
 
-	if err := syscall.Kill(os.Getpid(), syscall.SIGINT); err != nil {
-		t.Fatalf("could not send SIGINT: %v", err)
-	}
+	sendInterrupt(t)
 
 	select {
 	case <-ctx.Done():
@@ -349,6 +359,53 @@ func TestRunNeedsACancellableContext(t *testing.T) {
 	case err := <-done:
 		t.Fatalf("Run returned (%v) even though the context was never cancelled", err)
 	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+// TestRunReportsARunnerThatFailsWithACancellationOfItsOwn covers a
+// runner that fails with a cancellation while the process is still
+// running. The cancellation is the runner's own, not the shutdown, so it
+// is a failure: it is reported and it stops the other runners.
+func TestRunReportsARunnerThatFailsWithACancellationOfItsOwn(t *testing.T) {
+	stopped := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- Run(context.Background(), App{
+			StopTimeout:     50 * time.Millisecond,
+			ShutdownTimeout: time.Second,
+			Runners: []Runner{
+				{
+					Name: "canceler",
+					Run:  func(context.Context) error { return context.Canceled },
+				},
+				{
+					Name: "waiting",
+					Run: func(ctx context.Context) error {
+						<-ctx.Done()
+						close(stopped)
+						return ctx.Err()
+					},
+				},
+			},
+		})
+	}()
+
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("Run = nil, want the failure of the runner")
+		}
+		if got := err.Error(); !strings.Contains(got, "canceler") {
+			t.Errorf("Run error = %q, want it to name the runner", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Run did not return: the cancellation was taken for a shutdown")
+	}
+
+	select {
+	case <-stopped:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the other runner was not stopped")
 	}
 }
 

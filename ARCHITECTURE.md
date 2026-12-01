@@ -32,6 +32,7 @@ every tool.
 | The signal handling | `lifecycle.SignalContext` and `cli` both offer it | One function that says "SIGINT and SIGTERM stop the process", so no tool can get it wrong. |
 | The process context | The application owns it (`cli.App.Parent`) | A tool embedded in another program, or a tool that handles a signal itself, needs to hand the context over. The default is the standard of the family. |
 | A goroutine that ignores its context | It is stopped by closing what it is blocked on | A goroutine cannot be killed. The `Stop` function of a runner closes the listener, the channel or the select that the runner is blocked on, and that is what ends it. |
+| A runner that fails with a cancellation | It is a failure, unless the process is stopping | A cancellation that arrives while the process is running is the runner's own failure: it is reported and it stops the other runners. |
 
 ## The two-phase shutdown
 

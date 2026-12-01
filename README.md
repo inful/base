@@ -72,8 +72,9 @@ logger.Info("starting", slog.String("addr", addr))
 ```
 
 `Setup` installs the logger as `slog.Default`; it is the only function in the
-package that changes global state. `New` returns the same logger without
-touching the global one.
+package that changes global state. It also sends the standard `log` package
+through the same logger, so a `log.Printf` writes in the same shape as a
+`logger.Info`. `New` returns the same logger without touching the global one.
 
 An unknown format or level is an **error**, not a silent fallback: a typo in
 `LOG_FORMAT` must not quietly change the shape of a running service's output.
@@ -93,7 +94,9 @@ logger.Info("request",
 
 `logging.RedactURL` strips the credentials from a URL before it reaches a
 log line: the userinfo is removed, and the query string and the fragment
-are dropped, because a token is often in one of them.
+are dropped, because a token is often in one of them. The path is kept, so
+a token in the path is not removed. A URL that cannot be parsed is replaced
+by `<unparseable url>`, because it cannot be cleaned.
 
 The command line is not the only place a level comes from. A tool that
 reads one from a configuration file checks it with `logging.ParseLevel` and
@@ -137,6 +140,11 @@ The runners start at the same time. The first one that fails cancels the
 others, and the error is returned with the name of the runner that produced
 it — so the app decides what to exit with. The runners that were cancelled
 get to close up shop properly.
+
+A cancellation is not a failure: when the process is stopping, the runners
+that stop because of it are not reported. A runner that fails with a
+cancellation of its own, while the process is still running, is a failure:
+it is reported and it stops the others.
 
 **A goroutine cannot be killed.** There is no way to force a runner to stop
 by cancelling its context, so the shutdown is in two phases. The
@@ -184,6 +192,14 @@ defer cmd.Stop()
 it parses, so a copy in a subcommand is filled instead of this one — and
 the logging options would be ignored without a word. `Parse` notices that
 and says so.
+
+`Name` is the name of the tool in the help and in the error messages. A
+tool that leaves it out gets the name of the binary.
+
+`cmd.Stop` cancels the context of the command and releases the signal
+handler. Until it is called the process ignores SIGINT and SIGTERM: they
+cancel the context instead of killing the process. A tool that never calls
+it cannot be stopped with Ctrl+C.
 
 A one-shot tool runs the command and exits with a code from the table
 above:

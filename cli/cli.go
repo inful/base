@@ -17,6 +17,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"path/filepath"
 
 	"github.com/alecthomas/kong"
 	"github.com/joho/godotenv"
@@ -119,6 +120,10 @@ type Command struct {
 	// the signal handler. It never cancels the context the application
 	// supplied: that one belongs to the application.
 	//
+	// Until it is called, the process ignores SIGINT and SIGTERM: they
+	// cancel Ctx instead of killing the process. A tool that forgets to
+	// call it cannot be stopped with Ctrl+C.
+	//
 	// Call it with defer.
 	Stop context.CancelFunc
 }
@@ -200,13 +205,29 @@ var errGlobalsNotFound = errors.New("cli: the globals are not in the command lin
 // A command line that cannot be parsed is reported on stderr in the format
 // every tool in the family uses, and returned with the ExitUsage code.
 //
+// A command line that the tool itself got wrong — no globals, or a struct
+// kong cannot build — is reported on stderr as well, and returned with the
+// ExitInternal code.
+//
 // The target must be a pointer to the root command struct, which embeds
 // Globals.
+//
+// The Command is nil when the error is not nil: check the error before
+// you use it, and call Command.Stop only when there is a Command.
 func Parse(args []string, target any, app App) (*Command, error) {
-	if app.Globals == nil {
-		return nil, &Error{Code: ExitInternal, Err: errors.New("cli: App.Globals is required")}
-	}
 	_, stderr := app.streams()
+
+	// A tool that leaves the name out still gets the name of the binary:
+	// the help and the error messages are read by a person.
+	if app.Name == "" {
+		app.Name = filepath.Base(os.Args[0])
+	}
+
+	if app.Globals == nil {
+		err := errors.New("cli: App.Globals is required")
+		_, _ = fmt.Fprintf(stderr, "%s: %v\n", app.Name, err)
+		return nil, &Error{Code: ExitInternal, Err: err}
+	}
 
 	// The .env files are loaded before the command line is parsed, so a
 	// value in a file is a default that a flag can still override.
@@ -221,6 +242,7 @@ func Parse(args []string, target any, app App) (*Command, error) {
 	parser, err := newParser(target, app, ctx)
 	if err != nil {
 		stop()
+		_, _ = fmt.Fprintf(stderr, "%s: %v\n", app.Name, err)
 		return nil, &Error{Code: ExitInternal, Err: err}
 	}
 
@@ -301,12 +323,10 @@ func newParser(target any, app App, ctx context.Context) (*kong.Kong, error) {
 
 // versionLine is what the --version flag prints.
 //
-// The version is never empty: Parse falls back to the package variable,
-// which defaults to "dev".
+// The name is never empty: Parse falls back to the name of the binary.
+// The version is never empty either: Parse falls back to the package
+// variable, which defaults to "dev".
 func versionLine(name, version string) string {
-	if name == "" {
-		return version
-	}
 	return name + " " + version
 }
 

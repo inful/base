@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -73,6 +72,19 @@ func parse(t *testing.T, args []string, c *testCLI, stdout, stderr *strings.Buil
 		Stdout:      stdout,
 		Stderr:      stderr,
 	})
+}
+
+// sendInterrupt sends SIGINT to this process, the way an operator does
+// it. A platform that cannot send an interrupt to itself skips the test.
+func sendInterrupt(t *testing.T) {
+	t.Helper()
+	p, err := os.FindProcess(os.Getpid())
+	if err != nil {
+		t.Fatalf("could not find the process: %v", err)
+	}
+	if err := p.Signal(os.Interrupt); err != nil {
+		t.Skipf("this platform cannot send an interrupt to itself: %v", err)
+	}
 }
 
 func TestParseReadsTheLoggingFlags(t *testing.T) {
@@ -193,9 +205,7 @@ func TestParseCancelsTheContextOnInterrupt(t *testing.T) {
 	if cmd.Ctx == nil {
 		t.Fatal("the command carries no context")
 	}
-	if err := syscall.Kill(os.Getpid(), syscall.SIGINT); err != nil {
-		t.Fatalf("could not send SIGINT: %v", err)
-	}
+	sendInterrupt(t)
 	select {
 	case <-cmd.Ctx.Done():
 	case <-time.After(time.Second):
@@ -309,9 +319,7 @@ func TestAServeSubcommandCanSuperviseAServiceItself(t *testing.T) {
 	}
 
 	// The process is asked to stop, the way an operator does it.
-	if err := syscall.Kill(os.Getpid(), syscall.SIGINT); err != nil {
-		t.Fatalf("could not send SIGINT: %v", err)
-	}
+	sendInterrupt(t)
 
 	select {
 	case err := <-done:
@@ -426,6 +434,43 @@ func TestParseReportsAGlobalsThatIsMissing(t *testing.T) {
 	if got := ExitCode(err); got != ExitInternal {
 		t.Errorf("exit code = %d, want %d", got, ExitInternal)
 	}
+	if !strings.Contains(stderr.String(), "App.Globals is required") {
+		t.Errorf("stderr = %q, want it to say what is wrong", stderr.String())
+	}
+}
+
+// TestParseReportsACommandLineItCannotBuild covers the other failure of
+// the parse: the command line of the tool is not one kong can build.
+//
+// The failure is in the tool, not in what the user typed, so the help is
+// no use. The reason still has to be on the stderr: a tool that exits
+// with a code and prints nothing leaves the reader with nothing.
+func TestParseReportsACommandLineItCannotBuild(t *testing.T) {
+	// The globals are in the root command and in the subcommand, so the
+	// flag --log-level is there twice.
+	var c struct {
+		Globals
+		Run struct {
+			Globals
+		} `cmd:"" default:"1"`
+	}
+
+	var stdout, stderr strings.Builder
+	_, err := Parse(nil, &c, App{
+		Name:    "testtool",
+		Globals: &c.Globals,
+		Stdout:  &stdout,
+		Stderr:  &stderr,
+	})
+	if err == nil {
+		t.Fatal("Parse accepted a command line with the globals twice")
+	}
+	if got := ExitCode(err); got != ExitInternal {
+		t.Errorf("exit code = %d, want %d", got, ExitInternal)
+	}
+	if !strings.Contains(stderr.String(), "duplicate flag") {
+		t.Errorf("stderr = %q, want it to say what is wrong", stderr.String())
+	}
 }
 
 // TestParseReportsAnInvalidLogLevel covers the branch where the level that
@@ -485,8 +530,62 @@ func TestParseReportsAnEnvFileThatCannotBeRead(t *testing.T) {
 	}
 }
 
-// TestTheVersionLineHasNoStraySpaces covers the --version output when the
-// application leaves out the name or the version.
+// TestParseFallsBackToTheNameOfTheBinary covers a tool that leaves the
+// name out: the help and the errors still name the binary, so the person
+// reading them knows which tool they are looking at.
+func TestParseFallsBackToTheNameOfTheBinary(t *testing.T) {
+	var c testCLI
+	var stdout, stderr strings.Builder
+	_, err := Parse([]string{"--nope"}, &c, App{
+		Globals: &c.Globals,
+		Stdout:  &stdout,
+		Stderr:  &stderr,
+	})
+	if err == nil {
+		t.Fatal("Parse accepted an unknown flag")
+	}
+	want := filepath.Base(os.Args[0])
+	if !strings.Contains(stderr.String(), want) {
+		t.Errorf("stderr = %q, want it to name %q", stderr.String(), want)
+	}
+}
+
+// TestParseWithAnEmptyEnvFileListLoadsNothing checks the switch that
+// keeps a tool from reading the working directory: an empty list loads
+// no file at all.
+//
+// The difference between an empty list and no list is small and the
+// consequence of getting it wrong is large, so it is held down by a
+// test.
+func TestParseWithAnEmptyEnvFileListLoadsNothing(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte("NOT_LOADED=from-the-file\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Unsetenv("NOT_LOADED") })
+
+	var c testCLI
+	var stdout, stderr strings.Builder
+	cmd, err := Parse(nil, &c, App{
+		Name:     "testtool",
+		Globals:  &c.Globals,
+		EnvFiles: []string{},
+		Stdout:   &stdout,
+		Stderr:   &stderr,
+	})
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	defer cmd.Stop()
+
+	if got := os.Getenv("NOT_LOADED"); got != "" {
+		t.Errorf("NOT_LOADED = %q, want it empty: an empty list loads nothing", got)
+	}
+}
+
+// TestTheVersionLineHasNoStraySpaces covers the --version output when
+// the application leaves out the version.
 func TestTheVersionLineHasNoStraySpaces(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -495,7 +594,6 @@ func TestTheVersionLineHasNoStraySpaces(t *testing.T) {
 		want    string
 	}{
 		{name: "both", app: "testtool", version: "v1.2.3", want: "testtool v1.2.3"},
-		{name: "no name", app: "", version: "v1.2.3", want: "v1.2.3"},
 		{name: "no version", app: "testtool", version: "", want: "testtool " + Version},
 	}
 

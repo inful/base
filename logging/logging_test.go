@@ -204,6 +204,8 @@ func TestRedactURL(t *testing.T) {
 		{in: "https://example.com/api?access_token=SECRET", want: "https://example.com/api"},
 		{in: "https://example.com/callback#token=SECRET", want: "https://example.com/callback"},
 		{in: "not a url at all", want: "not a url at all"},
+		// The path is kept: a token in the path is not removed.
+		{in: "https://hooks.example.com/services/T00/B00/SECRET", want: "https://hooks.example.com/services/T00/B00/SECRET"},
 	}
 
 	for _, c := range cases {
@@ -240,10 +242,17 @@ func TestTheErrorLevelIsWritten(t *testing.T) {
 	}
 }
 
-func TestRedactURLKeepsAURLItCannotParse(t *testing.T) {
-	// A control character is not allowed in a URL.
-	in := "http://exa\x7fmple.com/repo.git"
-	if got := RedactURL(in); got != in {
-		t.Errorf("RedactURL(%q) = %q, want it unchanged", in, got)
+func TestRedactURLReplacesAURLItCannotParse(t *testing.T) {
+	// A control character is not allowed in a URL, so it cannot be parsed
+	// and the credentials in it cannot be taken out. The URL is replaced
+	// instead of returned: a password in a broken URL must not reach a
+	// log line.
+	in := "http://user:secret@exa\x7fmple.com/repo.git"
+	got := RedactURL(in)
+	if strings.Contains(got, "secret") {
+		t.Errorf("RedactURL(%q) = %q, want it without the password", in, got)
+	}
+	if got != unparseableURL {
+		t.Errorf("RedactURL(%q) = %q, want %q", in, got, unparseableURL)
 	}
 }

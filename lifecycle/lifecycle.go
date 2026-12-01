@@ -140,8 +140,10 @@ type App struct {
 // runner.
 //
 // A cancellation is not a failure: Run returns nil when the context was
-// cancelled. Any other error is returned with the name of the runner that
-// produced it.
+// cancelled. A runner that fails with a cancellation of its own, while the
+// process is still running, is a failure: it is reported and it stops the
+// other runners. Any other error is returned with the name of the runner
+// that produced it.
 //
 // With no runners Run returns straight away.
 func Run(ctx context.Context, app App) error {
@@ -159,7 +161,12 @@ func Run(ctx context.Context, app App) error {
 			logger.Debug("runner started", slog.String("runner", runner.Name))
 			err := runner.Run(groupCtx)
 			logger.Debug("runner stopped", slog.String("runner", runner.Name))
-			if err != nil && !errors.Is(err, context.Canceled) {
+			// A cancellation is not a failure, but only when the process is
+			// really stopping. A runner that fails with a cancellation of
+			// its own is a failure: it is reported and it stops the other
+			// runners.
+			cancelled := errors.Is(err, context.Canceled) && ctx.Err() != nil
+			if err != nil && !cancelled {
 				return fmt.Errorf("runner %q: %w", runner.Name, err)
 			}
 			return nil

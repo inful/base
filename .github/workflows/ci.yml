@@ -48,9 +48,8 @@ jobs:
           fi
 
       - name: Run tests
-        run: go test ./...
-
-      - name: Run tests with race detector
+        # The race detector runs every test as well, so this one step is
+        # the whole gate.
         run: go test -race ./...
 
       - name: Run govulncheck
@@ -58,8 +57,11 @@ jobs:
         # vulnerabilities the code can actually reach, not every CVE in
         # every module in the graph. A new CVE in kong, godotenv or
         # x/sync fails the build.
+        #
+        # The version is pinned: a new release of the scanner must not
+        # break the build of every tool in the family on its own.
         run: |
-          go install golang.org/x/vuln/cmd/govulncheck@latest
+          go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
           govulncheck ./...
 
       - name: Run golangci-lint
