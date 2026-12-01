@@ -19,7 +19,8 @@ Why it is shaped this way is in [ARCHITECTURE.md](ARCHITECTURE.md).
 | `base/cli` | the kong command line: standard flags, env vars, exit codes, `.env` | `kong`, `godotenv`, `base/lifecycle` |
 
 `logging` depends on nothing outside the standard library, so a library
-project can take it without pulling slog into its dependency graph.
+project can take it without pulling kong or godotenv into its dependency
+graph.
 
 ## The standard
 
@@ -185,9 +186,11 @@ their own; the ones that did not are stopped the hard way, by calling their
 **The whole shutdown shares one deadline**, `ShutdownTimeout` — twenty
 seconds by default. The grace period, the `Stop` functions and the last
 wait all fit inside it, so the phases do not add up. A container that gives
-the process thirty seconds to stop has room for it. A runner that the hard
-stop released is a clean shutdown; a runner that did not stop even then is
-reported, and the process exits non-zero.
+the process thirty seconds to stop has room for it. The grace period is at
+most half of the deadline, so a short deadline still leaves room for the
+hard stop. A runner that the hard stop released is a clean shutdown; a
+runner that did not stop even then is reported, and the process exits
+non-zero.
 
 `Stop` is what makes that work. It must close the thing the runner is
 blocked on — the listener, the channel, the select — and it must be safe to

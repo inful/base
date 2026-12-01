@@ -100,11 +100,13 @@ type App struct {
 	Runners []Runner
 	// StopTimeout is how long the runners get to stop on their own after
 	// the cancellation, before they are stopped the hard way. It never
-	// goes past the shutdown deadline. The default is 10 seconds.
+	// goes past half of the shutdown deadline: the other half is for the
+	// hard stop. The default is 10 seconds.
 	StopTimeout time.Duration
 	// ShutdownTimeout is the deadline for the whole shutdown: the grace
 	// period, the Stop functions and the last wait all share it, so the
-	// shutdown takes at most this long. The default is 20 seconds.
+	// shutdown takes at most this long, unless a Stop function ignores the
+	// context it is given. The default is 20 seconds.
 	ShutdownTimeout time.Duration
 }
 
@@ -129,7 +131,8 @@ type App struct {
 //
 // The whole shutdown shares one deadline, ShutdownTimeout. The phases do
 // not add up to more than that, so a container that gives the process
-// thirty seconds to stop has room for it. A Stop function that ignores
+// thirty seconds to stop has room for it. The grace period is at most half
+// of it, so the hard stop always has room. A Stop function that ignores
 // the context it is given holds the shutdown for as long as it likes.
 //
 // The context must be cancellable. Nothing happens until it is done: the
@@ -248,7 +251,13 @@ func shutdownRunners(ctx context.Context, app App, logger *slog.Logger, done <-c
 
 	// First phase: the cancellation asks the runners to stop, and they get
 	// a grace period to do it on their own.
-	grace := until(deadline, stopTimeout)
+	//
+	// The grace period is at most half of the deadline: the hard stop and
+	// the last wait share the other half. A grace period that takes the
+	// whole deadline leaves the Stop functions with an expired context and
+	// the last wait with no time at all, and a clean shutdown is reported
+	// as a failure.
+	grace := until(deadline, min(stopTimeout, shutdownTimeout/2))
 	runErr, stopped := wait(done, grace)
 
 	if !stopped {

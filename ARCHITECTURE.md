@@ -21,7 +21,7 @@ every tool.
 | Decision | Choice | Why |
 |---|---|---|
 | Shape | A kit of small packages **plus** one `Run` helper | A one-shot CLI needs the logger and the command line; a server needs the supervision as well. Neither should have to drag in the other. |
-| Packages | `logging`, `lifecycle`, `cli` | One concern each. `logging` depends on nothing outside the standard library, so a pure library project can take it without pulling slog into its dependency graph. |
+| Packages | `logging`, `lifecycle`, `cli` | One concern each. `logging` depends on nothing outside the standard library, so a pure library project can take it without pulling kong or godotenv into its dependency graph. |
 | Logging library | The standard `log/slog` | It is already what every project uses. There is no logrus or zap anywhere in the family. |
 | Router | None — an HTTP server takes an `http.Handler` | One project uses chi, two use `net/http`. A library that picks the router picks a fight with the project. |
 | An unknown log format or level | An **error**, not a silent fallback | A typo in `LOG_FORMAT` must not quietly change the shape of a running service's output. An empty value is not a wrong value: it means `text` and `info`, and neither the case of the value nor the spaces around it matter. |
@@ -53,7 +53,10 @@ be killed and a context is advisory.
 
 The whole shutdown shares **one** deadline, `ShutdownTimeout`. The phases
 do not add up to more than that, so a container that gives the process
-thirty seconds to stop has room for it.
+thirty seconds to stop has room for it. The grace period is at most half
+of the deadline: the hard stop and the last wait share the other half, so
+a short deadline cannot leave the `Stop` functions with an expired
+context.
 
 A runner that the hard stop released is a clean shutdown: the hard stop is
 the designed way to end a runner that ignored its context, so using it is

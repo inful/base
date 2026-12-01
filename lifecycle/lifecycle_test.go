@@ -117,6 +117,123 @@ func TestRunStopsWhenTheDeadlineIsSpent(t *testing.T) {
 	}
 }
 
+// TestShutdownStopsAtAPanickingFunction holds the promise of the doc of
+// the shutdown helper: a function that panics stops the shutdown, and the
+// ones after it are not called.
+//
+// A recover in the shutdown would make it go on past a broken Stop
+// function, and no test would notice.
+func TestShutdownStopsAtAPanickingFunction(t *testing.T) {
+	var order []string
+
+	func() {
+		defer func() {
+			if r := recover(); r == nil {
+				t.Error("the panic did not come out of the shutdown")
+			}
+		}()
+		_ = shutdown(context.Background(),
+			func(context.Context) error { order = append(order, "first"); return nil },
+			func(context.Context) error { order = append(order, "second"); panic("the stop exploded") },
+			func(context.Context) error { order = append(order, "third"); return nil },
+		)
+	}()
+
+	// The functions run in the reverse order: the third one runs first,
+	// the panic stops the shutdown, and the first one never runs.
+	want := []string{"third", "second"}
+	if len(order) != len(want) {
+		t.Fatalf("called %v, want %v", order, want)
+	}
+	for i := range want {
+		if order[i] != want[i] {
+			t.Fatalf("called %v, want %v", order, want)
+		}
+	}
+}
+
+// TestRunLeavesRoomForTheHardStopWhenTheDeadlineIsShort covers the case
+// where the grace period would take the whole deadline: the Stop
+// functions would get an expired context and the last wait no time at
+// all, and a clean shutdown would be reported as a failure.
+//
+// The grace period is at most half of the deadline, so the other half is
+// there for the hard stop.
+func TestRunLeavesRoomForTheHardStopWhenTheDeadlineIsShort(t *testing.T) {
+	release := make(chan struct{})
+	started := make(chan struct{})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	go func() {
+		<-started
+		cancel()
+	}()
+
+	err := Run(ctx, App{
+		StopTimeout:     300 * time.Millisecond,
+		ShutdownTimeout: 300 * time.Millisecond,
+		Runners: []Runner{{
+			Name: "stuck",
+			Run: func(context.Context) error {
+				close(started)
+				<-release // the context is ignored on purpose
+				// The runner needs a moment to close up after its Stop
+				// released it.
+				time.Sleep(20 * time.Millisecond)
+				return nil
+			},
+			Stop: func(context.Context) error {
+				close(release)
+				return nil
+			},
+		}},
+	})
+	if err != nil {
+		t.Errorf("Run = %v, want nil: the hard stop released the runner", err)
+	}
+}
+
+// TestRunReportsARunnerThatNeverStopsWhenTheStopFunctionsTakeTheWhole
+// Deadline covers the last wait when there is no time left: the Stop
+// function took the whole deadline, and the runner that never stopped is
+// reported right away.
+func TestRunReportsARunnerThatNeverStopsWhenTheStopFunctionsTakeTheWholeDeadline(t *testing.T) {
+	release := make(chan struct{})
+	defer close(release)
+
+	started := make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	go func() {
+		<-started
+		cancel()
+	}()
+
+	err := Run(ctx, App{
+		StopTimeout:     50 * time.Millisecond,
+		ShutdownTimeout: 200 * time.Millisecond,
+		Runners: []Runner{{
+			Name: "stuck",
+			Run: func(context.Context) error {
+				close(started)
+				<-release // the context is ignored on purpose
+				return nil
+			},
+			// The Stop function takes the whole deadline.
+			Stop: func(ctx context.Context) error {
+				<-ctx.Done()
+				return ctx.Err()
+			},
+		}},
+	})
+	if err == nil {
+		t.Error("Run = nil, want it to report the runner that did not stop")
+	}
+}
+
 func TestRunReturnsWhenTheContextIsCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
