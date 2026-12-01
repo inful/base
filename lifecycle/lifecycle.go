@@ -264,9 +264,14 @@ func shutdownRunners(ctx context.Context, app App, logger *slog.Logger, done <-c
 
 	// The runners that were stuck had their Stop called; give them the
 	// chance to return now.
+	//
+	// The wait is bounded by the deadline of the whole shutdown, not by
+	// the grace period that came before it: a runner that needs a moment
+	// to close up after its Stop released it is not one that never
+	// stopped.
 	var forced error
 	if !stopped {
-		if err, ok := wait(done, until(deadline, stopTimeout)); ok {
+		if err, ok := wait(done, until(deadline, shutdownTimeout)); ok {
 			runErr = err
 		} else {
 			logger.Error("the runners did not stop even after they were stopped the hard way")

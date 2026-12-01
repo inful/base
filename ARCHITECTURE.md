@@ -24,7 +24,7 @@ every tool.
 | Packages | `logging`, `lifecycle`, `cli` | One concern each. `logging` depends on nothing outside the standard library, so a pure library project can take it without pulling slog into its dependency graph. |
 | Logging library | The standard `log/slog` | It is already what every project uses. There is no logrus or zap anywhere in the family. |
 | Router | None — an HTTP server takes an `http.Handler` | One project uses chi, two use `net/http`. A library that picks the router picks a fight with the project. |
-| An unknown log format or level | An **error**, not a silent fallback | A typo in `LOG_FORMAT` must not quietly change the shape of a running service's output. An empty value is not a wrong value: it means `text` and `info`. |
+| An unknown log format or level | An **error**, not a silent fallback | A typo in `LOG_FORMAT` must not quietly change the shape of a running service's output. An empty value is not a wrong value: it means `text` and `info`, and the case of the value does not matter. |
 | The exit codes | The table `mreview` and `repo-mr-file` already agreed on | Two projects in the family had already converged on the same numbers. `base` keeps them and adds `1 = usage`. |
 | The logging options | `cli.Globals` is embedded in the root command struct | kong fills the globals in the struct it parses. A copy in a subcommand is filled instead of the one the logger is built from, and the options are ignored without a word. `Parse` notices that and says so. |
 | The environment variables | The same flag names everywhere, `<APP>_`-prefixed variable names | The flag names are the same, so the help is the same. The variables carry the prefix, so two tools in the same environment do not fight over `LOG_LEVEL`. |

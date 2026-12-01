@@ -73,10 +73,12 @@ func ParseFormat(s string) (Format, error) {
 
 // ParseLevel maps s to a Level. The empty string is LevelInfo.
 //
-// "warning" is accepted as a spelling of "warn".
+// "warning" is accepted as a spelling of "warn", and the case of the
+// value does not matter.
 //
-// It is for the caller that reads a level from somewhere the command line
-// does not reach: a configuration file, for instance.
+// It is for the caller that reads a level from somewhere: a configuration
+// file, for instance. The command line puts the value in this shape
+// before it reads it, so the two agree on what a level is.
 func ParseLevel(s string) (Level, error) {
 	switch strings.ToLower(strings.TrimSpace(s)) {
 	case "", string(LevelInfo):

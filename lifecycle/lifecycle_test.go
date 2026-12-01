@@ -404,6 +404,47 @@ func TestRunReportsAFailureThatArrivesDuringTheHardStop(t *testing.T) {
 	}
 }
 
+// TestRunWaitsForARunnerThatNeedsAMomentAfterTheHardStop covers the
+// wait after the hard stop: it is bounded by the deadline of the whole
+// shutdown, not by the grace period that came before it.
+//
+// A runner that needs a moment to close up after its Stop released it
+// must not be reported as one that never stopped.
+func TestRunWaitsForARunnerThatNeedsAMomentAfterTheHardStop(t *testing.T) {
+	release := make(chan struct{})
+	started := make(chan struct{})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	go func() {
+		<-started
+		cancel()
+	}()
+
+	err := Run(ctx, App{
+		StopTimeout:     50 * time.Millisecond,
+		ShutdownTimeout: 5 * time.Second,
+		Runners: []Runner{{
+			Name: "slow",
+			Run: func(context.Context) error {
+				close(started)
+				<-release
+				// The runner needs a moment to close up.
+				time.Sleep(300 * time.Millisecond)
+				return nil
+			},
+			Stop: func(context.Context) error {
+				close(release)
+				return nil
+			},
+		}},
+	})
+	if err != nil {
+		t.Errorf("Run = %v, want nil: the runner stopped in time", err)
+	}
+}
+
 // TestRunDoesNotReportTheErrorOfARunnerTheHardStopReleased covers the
 // branch where the hard stop released the runner and the runner ended
 // with an error. The hard stop is the designed way to end a runner that

@@ -32,12 +32,12 @@ Flags    --log-level    debug|info|warn|warning|error  (default info)
          --version      prints "<name> <version>"
          --help         context-sensitive help
 
-Env      $<APP>_LOG_LEVEL      same values as --log-level
+Env      $<APP>_LOG_LEVEL      same values as --log-level, in any case
          $<APP>_LOG_FORMAT     text|json
          $<APP>_CONFIG         app-specific config path (convention)
 
-         An empty value in one of them is not a wrong value: it means
-         the default, the way the logger reads it.
+         An empty value in one of the two logging ones is not a wrong
+         value: it means the default, the way the logger reads it.
 
 Order    flag > environment > .env.local > .env > default
 

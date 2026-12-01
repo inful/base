@@ -204,6 +204,10 @@ var errGlobalsNotFound = errors.New("cli: the globals are not in the command lin
 // and description, the version and the environment variable prefix, and
 // binds the context the commands receive.
 //
+// The environment variables of the logging options are put in the shape
+// the command line accepts before it reads them: an empty value means
+// the default, and the case of the value does not matter.
+//
 // It also builds the logger and installs it as slog.Default, so the log
 // of the whole process goes to the stderr of the application. An
 // application that wants another logger has to set it after Parse.
