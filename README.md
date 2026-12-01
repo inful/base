@@ -103,7 +103,9 @@ logger.Info("request",
 log line: the userinfo is removed, and the query string and the fragment
 are dropped, because a token is often in one of them. The path is kept, so
 a token in the path is not removed. A URL that cannot be parsed is replaced
-by `<unparseable url>`, because it cannot be cleaned.
+by `<unparseable url>`, because it cannot be cleaned. A URL without a host
+that holds an `@` is replaced as well: there is no authority to take the
+credentials from, and the `@` may hold a token.
 
 The command line is not the only place a level comes from. A tool that
 reads one from a configuration file checks it with `logging.ParseLevel` and

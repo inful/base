@@ -216,6 +216,11 @@ func TestRedactURL(t *testing.T) {
 		{in: "not a url at all", want: "not a url at all"},
 		// The path is kept: a token in the path is not removed.
 		{in: "https://hooks.example.com/services/T00/B00/SECRET", want: "https://hooks.example.com/services/T00/B00/SECRET"},
+		// A URL without an authority cannot be cleaned: the parser finds
+		// no credentials in it, but the "@" may hold a token.
+		{in: "token@git.example.com/org/repo.git", want: unparseableURL},
+		{in: "user:token@example.com", want: unparseableURL},
+		{in: "https:user:token@example.com", want: unparseableURL},
 	}
 
 	for _, c := range cases {

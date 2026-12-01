@@ -13,9 +13,10 @@ on:
 permissions:
   contents: read
 
-# Serialize per branch, so two pushes to main do not race on the caches
-# and a push does not run the suite a second time for the pull request
-# it opens.
+# Serialize per branch, so two pushes to main do not race on the caches.
+#
+# A push to main and the pull request it opens are two groups (the branch
+# and refs/pull/N/merge), so the suite runs twice for that commit.
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true

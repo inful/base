@@ -183,11 +183,21 @@ const unparseableURL = "<unparseable url>"
 // A URL that cannot be parsed is replaced by "<unparseable url>". It
 // cannot be cleaned, and it may hold a credential.
 //
+// A URL without a host that holds an "@" is replaced as well: the parser
+// finds no credentials in it, because it has no authority to take them
+// from, but the "@" may hold a token.
+//
 // A repository URL is the one field where an operator puts a token, and a
 // log line ends up in a log collector and in the answer of an MCP server.
 func RedactURL(u string) string {
 	parsed, err := url.Parse(u)
 	if err != nil {
+		return unparseableURL
+	}
+	if parsed.Host == "" && strings.Contains(u, "@") {
+		// The URL has no authority, so the parser looked for the
+		// credentials in the wrong place and found none. The "@" may
+		// still hold a token, and there is no way to take it out.
 		return unparseableURL
 	}
 	if parsed.User == nil && parsed.RawQuery == "" && parsed.Fragment == "" {

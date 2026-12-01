@@ -926,16 +926,23 @@ func TestTheEnvNamesMatchTheTags(t *testing.T) {
 	}
 }
 
+// readReadme reads the README of the repository. It is the document every
+// tool of the family copies, so the tests hold it to the code.
+func readReadme(t *testing.T) string {
+	t.Helper()
+	readme, err := os.ReadFile(filepath.Join("..", "README.md"))
+	if err != nil {
+		t.Fatalf("cannot read the README: %v", err)
+	}
+	return string(readme)
+}
+
 // TestTheReadmeHasTheSameList holds the standard in the README to the
 // list the logger has. The README is the document every tool copies its
 // own help text from, so a list that drifts there drifts into all of
 // them.
 func TestTheReadmeHasTheSameList(t *testing.T) {
-	readme, err := os.ReadFile(filepath.Join("..", "README.md"))
-	if err != nil {
-		t.Fatalf("cannot read the README: %v", err)
-	}
-	text := string(readme)
+	text := readReadme(t)
 
 	for _, list := range []string{logging.Levels, logging.Formats} {
 		// The README writes the values with a bar between them, the
@@ -943,6 +950,58 @@ func TestTheReadmeHasTheSameList(t *testing.T) {
 		withBars := strings.ReplaceAll(list, ", ", "|")
 		if !strings.Contains(text, withBars) && !strings.Contains(text, list) {
 			t.Errorf("the README does not have the list %q", list)
+		}
+	}
+}
+
+// TestTheReadmeHasTheSameGoVersion holds the version in the README to the
+// one the module asks for. The README is copied into every tool of the
+// family, so a floor that drifts there drifts into all of them.
+func TestTheReadmeHasTheSameGoVersion(t *testing.T) {
+	mod, err := os.ReadFile(filepath.Join("..", "go.mod"))
+	if err != nil {
+		t.Fatalf("cannot read go.mod: %v", err)
+	}
+
+	version := ""
+	for _, line := range strings.Split(string(mod), "\n") {
+		if strings.HasPrefix(line, "go ") {
+			version = strings.TrimSpace(strings.TrimPrefix(line, "go "))
+			break
+		}
+	}
+	if version == "" {
+		t.Fatal("go.mod has no go line")
+	}
+
+	if !strings.Contains(readReadme(t), "Go "+version+" or newer") {
+		t.Errorf("the README does not say Go %s or newer", version)
+	}
+}
+
+// TestTheReadmeHasTheSameExitCodes holds the table of exit codes in the
+// README to the codes the package has. Every tool of the family copies
+// the table, so a code that drifts there drifts into all of them.
+func TestTheReadmeHasTheSameExitCodes(t *testing.T) {
+	codes := []int{ExitOK, ExitUsage, ExitConfig, ExitAuth, ExitNotFound, ExitConflict, ExitTransient, ExitInternal}
+	lines := strings.Split(readReadme(t), "\n")
+
+	for _, code := range codes {
+		found := false
+		for _, line := range lines {
+			fields := strings.Fields(line)
+			// The first line of the table carries the label, the rest
+			// are indented under it.
+			if len(fields) > 0 && fields[0] == "Exit" {
+				fields = fields[1:]
+			}
+			if len(fields) > 0 && fields[0] == fmt.Sprintf("%d", code) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("the README has no line for the exit code %d", code)
 		}
 	}
 }
