@@ -5,6 +5,7 @@ package logging
 import (
 	"bytes"
 	"errors"
+	"log"
 	"log/slog"
 	"strings"
 	"testing"
@@ -161,6 +162,33 @@ func TestSetupInstallsTheDefaultLogger(t *testing.T) {
 	}
 	if slog.Default() != logger {
 		t.Error("Setup did not install the logger as slog.Default")
+	}
+}
+
+// TestSetupSendsTheStandardLogThroughTheLogger holds the promise of the
+// doc of Setup: a log.Printf in the tool writes in the same shape as a
+// logger.Info.
+//
+// A tool that keeps a log.Printf somewhere writes its lines in another
+// shape, and nothing says so.
+func TestSetupSendsTheStandardLogThroughTheLogger(t *testing.T) {
+	previous := slog.Default()
+	previousOutput := log.Writer()
+	previousFlags := log.Flags()
+	t.Cleanup(func() {
+		slog.SetDefault(previous)
+		log.SetOutput(previousOutput)
+		log.SetFlags(previousFlags)
+	})
+
+	var buf bytes.Buffer
+	if _, err := Setup(&buf, "json", "info"); err != nil {
+		t.Fatalf("Setup: %v", err)
+	}
+
+	log.Printf("hello")
+	if !strings.Contains(buf.String(), `"msg":"hello"`) {
+		t.Errorf("log = %q, want the standard log through the logger", buf.String())
 	}
 }
 

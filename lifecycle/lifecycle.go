@@ -144,8 +144,9 @@ type App struct {
 // A cancellation is not a failure: Run returns nil when the context was
 // cancelled. A runner that fails with a cancellation of its own, while the
 // process is still running, is a failure: it is reported and it stops the
-// other runners. Any other error is returned with the name of the runner
-// that produced it.
+// other runners. Its error does not carry the cancellation, because the
+// exit code of a cancellation is the exit code of a clean stop. Any other
+// error is returned with the name of the runner that produced it.
 //
 // A runner that the hard stop released is a clean shutdown: the error it
 // ends with is the shutdown, not a failure. A runner whose Stop function
@@ -196,6 +197,15 @@ func Run(ctx context.Context, app App) error {
 					return nil
 				}
 				failure := fmt.Errorf("runner %q: %w", runner.Name, err)
+				if errors.Is(err, context.Canceled) {
+					// The cancellation is the runner's own, not the
+					// shutdown. It is a failure, and it must not
+					// look like the shutdown: the exit code of a
+					// cancellation is the exit code of a clean stop.
+					// The reason stays in the text, not in the
+					// chain of causes.
+					failure = fmt.Errorf("runner %q failed with a cancellation of its own: %s", runner.Name, err.Error())
+				}
 				failures <- failure
 				return failure
 			}

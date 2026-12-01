@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -236,6 +237,38 @@ func TestParseRejectsAnUnknownLogLevel(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), "--help") {
 		t.Errorf("stderr = %q, want it to point at the help", stderr.String())
+	}
+}
+
+// TestParseInstallsTheLoggerAsTheDefault holds the promise of the doc of
+// Parse: the logger it builds is the one the whole process writes to, and
+// it goes to the stderr of the application.
+//
+// A tool that logs through another logger writes its lines in another
+// shape, and nothing says so.
+func TestParseInstallsTheLoggerAsTheDefault(t *testing.T) {
+	previous := slog.Default()
+	previousOutput := log.Writer()
+	t.Cleanup(func() {
+		slog.SetDefault(previous)
+		log.SetOutput(previousOutput)
+	})
+
+	var c testCLI
+	var stdout, stderr strings.Builder
+	cmd, err := parse(t, nil, &c, &stdout, &stderr)
+	if err != nil {
+		t.Fatalf("Parse: %v (stderr: %s)", err, stderr.String())
+	}
+	defer cmd.Stop()
+
+	if slog.Default() != cmd.Logger {
+		t.Error("Parse did not install the logger as slog.Default")
+	}
+
+	slog.Info("hello")
+	if !strings.Contains(stderr.String(), "msg=hello") {
+		t.Errorf("stderr = %q, want the log of the process", stderr.String())
 	}
 }
 
@@ -1042,6 +1075,25 @@ func TestErrorfCarriesTheCode(t *testing.T) {
 // compose: a runner that fails with a coded error still decides the exit
 // code of the process, even though lifecycle wraps the error with the
 // name of the runner.
+// TestTheExitCodeOfARunnerThatFailsWithACancellation holds the exit code
+// of a runner that fails with a cancellation of its own: the library calls
+// it a failure, so the process must not exit with the code of a clean
+// stop.
+func TestTheExitCodeOfARunnerThatFailsWithACancellation(t *testing.T) {
+	err := lifecycle.Run(context.Background(), lifecycle.App{
+		Runners: []lifecycle.Runner{{
+			Name: "canceler",
+			Run:  func(context.Context) error { return context.Canceled },
+		}},
+	})
+	if err == nil {
+		t.Fatal("Run = nil, want the failure of the runner")
+	}
+	if got := ExitCode(err); got != ExitInternal {
+		t.Errorf("exit code = %d, want %d: the failure must not look like a clean stop", got, ExitInternal)
+	}
+}
+
 func TestTheExitCodeOfARunnerErrorSurvivesTheWrap(t *testing.T) {
 	err := lifecycle.Run(context.Background(), lifecycle.App{
 		Runners: []lifecycle.Runner{{

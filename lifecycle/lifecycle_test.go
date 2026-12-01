@@ -269,6 +269,25 @@ func TestRunReportsAFailureWhenAnotherRunnerNeverStops(t *testing.T) {
 	}
 }
 
+// TestRunReturnsStraightAwayWithoutRunners holds the last line of the
+// doc of Run: with no runners Run returns straight away.
+//
+// A tool that waits for a context that never ends hangs, and no test
+// would notice.
+func TestRunReturnsStraightAwayWithoutRunners(t *testing.T) {
+	done := make(chan error, 1)
+	go func() { done <- Run(context.Background(), App{}) }()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Errorf("Run = %v, want nil", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Run did not return: it waits for a context that never ends")
+	}
+}
+
 func TestRunNamesTheFailingRunner(t *testing.T) {
 	err := Run(context.Background(), App{
 		Runners: []Runner{{
@@ -555,6 +574,11 @@ func TestRunReportsARunnerThatFailsWithACancellationOfItsOwn(t *testing.T) {
 		}
 		if got := err.Error(); !strings.Contains(got, "canceler") {
 			t.Errorf("Run error = %q, want it to name the runner", got)
+		}
+		if errors.Is(err, context.Canceled) {
+			// The exit code of a cancellation is the exit code of a
+			// clean stop, so a failure must not carry one.
+			t.Errorf("Run error = %q, want it not to look like the shutdown", err)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("Run did not return: the cancellation was taken for a shutdown")
