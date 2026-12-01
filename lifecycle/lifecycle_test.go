@@ -522,6 +522,28 @@ func TestRunNeedsACancellableContext(t *testing.T) {
 	}
 }
 
+// TestRunKeepsTheFailureOfAStopFunctionThatFailsWithACancellation holds
+// the promise of the doc of Run: the error of a Stop function that fails
+// with a cancellation is a failure, and it does not look like the
+// shutdown.
+func TestRunKeepsTheFailureOfAStopFunctionThatFailsWithACancellation(t *testing.T) {
+	err := Run(context.Background(), App{
+		StopTimeout:     50 * time.Millisecond,
+		ShutdownTimeout: time.Second,
+		Runners: []Runner{{
+			Name: "stuck",
+			Run:  func(context.Context) error { return nil },
+			Stop: func(context.Context) error { return context.Canceled },
+		}},
+	})
+	if err == nil {
+		t.Fatal("Run = nil, want the failure of the stop function")
+	}
+	if errors.Is(err, context.Canceled) {
+		t.Errorf("Run error = %q, want it not to look like the shutdown", err)
+	}
+}
+
 // TestRunLogsTheErrorOfARunnerTheHardStopReleased covers the promise that
 // a failure that arrives during the hard stop does not disappear: the
 // runner was released, so the shutdown is clean, but the error it ended

@@ -160,6 +160,11 @@ type App struct {
 // disappear. A runner whose Stop function was not called keeps its
 // failure.
 //
+// The error of a Stop function that fails with a cancellation is a
+// failure too: the work in flight is not released. It keeps the reason in
+// the text, not in the chain of causes, so it does not look like the
+// shutdown.
+//
 // With no runners Run returns straight away.
 func Run(ctx context.Context, app App) error {
 	logger := app.Logger
@@ -300,6 +305,14 @@ func shutdownRunners(ctx context.Context, app App, logger *slog.Logger, done <-c
 		})
 	}
 	stopErr := shutdown(shutdownCtx, stops...)
+	if errors.Is(stopErr, context.Canceled) {
+		// The cancellation is the Stop function's own, not the
+		// shutdown. It is a failure, and it must not look like the
+		// shutdown: the exit code of a cancellation is the exit code of
+		// a clean stop. The reason stays in the text, not in the chain
+		// of causes.
+		stopErr = fmt.Errorf("the stop functions failed with a cancellation of their own: %s", stopErr.Error())
+	}
 
 	// The runners that were stuck had their Stop called; give them the
 	// chance to return now.

@@ -64,7 +64,9 @@ Errors   <name>: <error>
          Try '<name> --help' for usage.
          The second line is for a command line the user got wrong. A
          fault in the tool itself is one line and exits 7: the help
-         would not help.
+         would not help. A tool that checks its configuration while the
+         command line is parsed says what kind of problem it is, and
+         keeps that code.
 
 Version  <name> <version>    # -X github.com/inful/base/cli.Version=v1.2.3
 ```

@@ -662,9 +662,9 @@ func TestParseReportsGlobalsThatAreNotInTheCommandLineEvenWhenTheToolFilledThem(
 	}
 }
 
-// TestParseReportsAnEnvFileThatCannotBeRead covers the branch where a .env
-// file is there but cannot be parsed.
-func TestParseReportsAnEnvFileThatCannotBeRead(t *testing.T) {
+// TestParseReportsAnEnvFileThatCannotBeParsed covers the branch where a
+// .env file is there but cannot be parsed.
+func TestParseReportsAnEnvFileThatCannotBeParsed(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
 	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte("this is not a variable\n"), 0o600); err != nil {
@@ -686,6 +686,135 @@ func TestParseReportsAnEnvFileThatCannotBeRead(t *testing.T) {
 
 	if !strings.Contains(stderr.String(), ".env") {
 		t.Errorf("stderr = %q, want it to name the file", stderr.String())
+	}
+}
+
+// TestParseReportsAnEnvFileThatCannotBeRead covers the branch where the
+// file is there but cannot be read: the tool says so and goes on.
+func TestParseReportsAnEnvFileThatCannotBeRead(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	// A directory where the file should be: it cannot be read.
+	if err := os.Mkdir(filepath.Join(dir, ".env"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+
+	var c testCLI
+	var stdout, stderr strings.Builder
+	cmd, err := Parse(nil, &c, App{
+		Name:    "testtool",
+		Globals: &c.Globals,
+		Stdout:  &stdout,
+		Stderr:  &stderr,
+	})
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	defer cmd.Stop()
+
+	if !strings.Contains(stderr.String(), ".env") {
+		t.Errorf("stderr = %q, want it to name the file", stderr.String())
+	}
+}
+
+// TestParseDoesNotPrintTheContentOfABrokenEnvFile holds the promise of
+// the loader: the content of a file is never written out. The file holds
+// the secrets of the tool, and the error of the parser holds the content
+// of the file.
+func TestParseDoesNotPrintTheContentOfABrokenEnvFile(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	const secret = "s3cr3t-token"
+	if err := os.WriteFile(filepath.Join(dir, ".env"),
+		[]byte("TESTTOOL-DB=postgres://x\nTESTTOOL_API_TOKEN="+secret+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var c testCLI
+	var stdout, stderr strings.Builder
+	cmd, err := Parse(nil, &c, App{
+		Name:    "testtool",
+		Globals: &c.Globals,
+		Stdout:  &stdout,
+		Stderr:  &stderr,
+	})
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	defer cmd.Stop()
+
+	if strings.Contains(stderr.String(), secret) {
+		t.Errorf("stderr = %q, want it without the content of the file", stderr.String())
+	}
+	if !strings.Contains(stderr.String(), ".env") {
+		t.Errorf("stderr = %q, want it to name the file", stderr.String())
+	}
+}
+
+// TestParseReadsAnEnvFileWithAByteOrderMark covers the file an editor
+// wrote with a byte order mark: the mark is taken off before the parser
+// sees it, so the file is read.
+func TestParseReadsAnEnvFileWithAByteOrderMark(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	content := append([]byte("\xef\xbb\xbf"), []byte("TESTTOOL_LOG_LEVEL=debug\n")...)
+	if err := os.WriteFile(filepath.Join(dir, ".env"), content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// The file puts the variable in the environment of the process, and
+	// nothing removes it again. The cleanup does, so the next test does
+	// not see what this one left behind.
+	t.Cleanup(func() { _ = os.Unsetenv("TESTTOOL_LOG_LEVEL") })
+
+	var c testCLI
+	var stdout, stderr strings.Builder
+	cmd, err := Parse(nil, &c, App{
+		Name:      "testtool",
+		EnvPrefix: "TESTTOOL_",
+		Globals:   &c.Globals,
+		Stdout:    &stdout,
+		Stderr:    &stderr,
+	})
+	if err != nil {
+		t.Fatalf("Parse: %v (stderr: %s)", err, stderr.String())
+	}
+	defer cmd.Stop()
+
+	if c.LogLevel != "debug" {
+		t.Errorf("LogLevel = %q, want %q", c.LogLevel, "debug")
+	}
+}
+
+// validateCLI is a command line whose hook says what kind of problem it
+// is.
+type validateCLI struct {
+	Globals
+}
+
+func (c *validateCLI) Validate() error {
+	return Errorf(ExitConfig, "the configuration file is broken")
+}
+
+// TestParseKeepsTheCodeOfTheTool holds the promise of the exit codes: a
+// tool that says what kind of problem it is keeps its code, and the help
+// is not offered for a problem the help cannot fix.
+func TestParseKeepsTheCodeOfTheTool(t *testing.T) {
+	var c validateCLI
+	var stdout, stderr strings.Builder
+	_, err := Parse(nil, &c, App{
+		Name:    "testtool",
+		Globals: &c.Globals,
+		Stdout:  &stdout,
+		Stderr:  &stderr,
+	})
+	if err == nil {
+		t.Fatal("Parse accepted a command line the tool refused")
+	}
+	if got := ExitCode(err); got != ExitConfig {
+		t.Errorf("exit code = %d, want %d: the tool said what kind of problem it is", got, ExitConfig)
+	}
+	if strings.Contains(stderr.String(), "--help") {
+		t.Errorf("stderr = %q, want it without the help: it cannot fix the problem", stderr.String())
 	}
 }
 
@@ -1114,6 +1243,28 @@ func TestTheExitCodeOfARunnerThatFailsWithACancellation(t *testing.T) {
 	})
 	if err == nil {
 		t.Fatal("Run = nil, want the failure of the runner")
+	}
+	if got := ExitCode(err); got != ExitInternal {
+		t.Errorf("exit code = %d, want %d: the failure must not look like a clean stop", got, ExitInternal)
+	}
+}
+
+// TestTheExitCodeOfAStopFunctionThatFailsWithACancellation holds the exit
+// code of a Stop function that fails with a cancellation: the release did
+// not happen, so the work in flight is lost, and the process must not exit
+// with the code of a clean stop.
+func TestTheExitCodeOfAStopFunctionThatFailsWithACancellation(t *testing.T) {
+	err := lifecycle.Run(context.Background(), lifecycle.App{
+		StopTimeout:     50 * time.Millisecond,
+		ShutdownTimeout: time.Second,
+		Runners: []lifecycle.Runner{{
+			Name: "stuck",
+			Run:  func(context.Context) error { return nil },
+			Stop: func(context.Context) error { return context.Canceled },
+		}},
+	})
+	if err == nil {
+		t.Fatal("Run = nil, want the failure of the stop function")
 	}
 	if got := ExitCode(err); got != ExitInternal {
 		t.Errorf("exit code = %d, want %d: the failure must not look like a clean stop", got, ExitInternal)

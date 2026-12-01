@@ -11,6 +11,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -218,7 +219,10 @@ var errGlobalsNotFound = errors.New("cli: the globals are not in the command lin
 // cancelled when the process receives SIGINT or SIGTERM.
 //
 // A command line that cannot be parsed is reported on stderr in the format
-// every tool in the family uses, and returned with the ExitUsage code.
+// every tool in the family uses, and returned with the ExitUsage code. A
+// tool that says what kind of problem it is — a Validate hook that returns
+// a coded error — keeps that code, and the help is not offered for a
+// problem the help cannot fix.
 //
 // A command line that the tool itself got wrong — no globals, or a struct
 // kong cannot build — is reported on stderr as well, and returned with the
@@ -298,8 +302,19 @@ func Parse(args []string, target any, app App) (*Command, error) {
 			return nil, err
 		}
 		_, _ = fmt.Fprintf(stderr, "%s: %v\n", app.Name, err)
-		_, _ = fmt.Fprintf(stderr, "Try '%s --help' for usage.\n", app.Name)
-		return nil, &Error{Code: ExitUsage, Err: err}
+
+		// The tool can say what kind of problem it is: a Validate hook
+		// that returns a coded error keeps its code, and the help is
+		// only useful for a command line the user got wrong.
+		code := ExitUsage
+		var coded *Error
+		if errors.As(err, &coded) {
+			code = coded.Code
+		}
+		if code == ExitUsage {
+			_, _ = fmt.Fprintf(stderr, "Try '%s --help' for usage.\n", app.Name)
+		}
+		return nil, &Error{Code: code, Err: err}
 	}
 
 	// The fault is in the tool, not in the configuration of the user, so
@@ -416,6 +431,10 @@ func parseArgs(parser *kong.Kong, args []string) (ctx *kong.Context, err error) 
 // defaultEnvFiles are the files loaded when App.EnvFiles is nil.
 var defaultEnvFiles = []string{".env.local", ".env"}
 
+// byteOrderMark is the mark an editor puts at the front of a file when it
+// writes UTF-8. The parser of godotenv does not know it.
+const byteOrderMark = "\xef\xbb\xbf"
+
 // loadEnv loads the files into the process environment.
 //
 // The rules are the same in every tool:
@@ -425,15 +444,39 @@ var defaultEnvFiles = []string{".env.local", ".env"}
 //   - A file that does not exist is not an error.
 //   - A file that cannot be parsed is reported and skipped; the tool still runs.
 //
-// The files are loaded one at a time on purpose: godotenv.Load stops at the
+// The files are loaded one at a time on purpose: the parser stops at the
 // first broken file, and one broken .env.local must not keep the .env from
 // being read.
+//
+// The content of a file is never written out. The file holds the secrets of
+// the tool, and the error of the parser holds the content of the file: only
+// the name of the file is safe to print.
 func loadEnv(name string, files []string, stderr io.Writer) {
 	for _, f := range files {
-		// godotenv.Load never overwrites a variable that is already set,
-		// so the order of the calls is the order of precedence.
-		if err := godotenv.Load(f); err != nil && !errors.Is(err, os.ErrNotExist) {
-			_, _ = fmt.Fprintf(stderr, "%s: %s: %v\n", name, f, err)
+		// The file is named by the application, not by the user.
+		content, err := os.ReadFile(f) // #nosec G304 -- the application names the file
+		if err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				_, _ = fmt.Fprintf(stderr, "%s: %s: %v\n", name, f, err)
+			}
+			continue
+		}
+
+		// A file that an editor wrote with a byte order mark starts with
+		// three bytes the parser does not know.
+		vars, err := godotenv.UnmarshalBytes(bytes.TrimPrefix(content, []byte(byteOrderMark)))
+		if err != nil {
+			// The error of the parser holds the content of the file.
+			_, _ = fmt.Fprintf(stderr, "%s: %s: the file could not be read\n", name, f)
+			continue
+		}
+
+		for key, value := range vars {
+			// The environment of the process wins over every file.
+			if _, ok := os.LookupEnv(key); ok {
+				continue
+			}
+			_ = os.Setenv(key, value)
 		}
 	}
 }
