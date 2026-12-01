@@ -47,7 +47,7 @@ pre-commit:
 
     go-test:
       glob: "**/*.go"
-      run: go test -race -count=1 -short ./...
+      run: go test -race -count=1 ./...
       skip:
         - run: "! command -v go"
         - run: "test ! -f go.mod"

@@ -26,6 +26,15 @@ import (
 	"github.com/inful/base/logging"
 )
 
+// The names of the environment variables of the logging options.
+//
+// The tags of the fields hold them too, and a test holds the two
+// together.
+const (
+	logLevelEnv  = "LOG_LEVEL"
+	logFormatEnv = "LOG_FORMAT"
+)
+
 // Globals are the flags every tool shares. Embed them in the root command
 // struct:
 //
@@ -249,6 +258,18 @@ func Parse(args []string, target any, app App) (*Command, error) {
 	}
 	loadEnv(app.Name, files, stderr)
 
+	// An empty value is not a wrong value: it means the default, the way
+	// the logger reads it. kong refuses an empty value, so the variables
+	// are taken out of the way before the parse.
+	//
+	// This touches the environment of the process, like the .env files
+	// above do. The variable was empty, so nothing reads it differently.
+	for _, name := range []string{app.EnvPrefix + logLevelEnv, app.EnvPrefix + logFormatEnv} {
+		if value, ok := os.LookupEnv(name); ok && value == "" {
+			_ = os.Unsetenv(name)
+		}
+	}
+
 	ctx, stop := processContext(app.Parent)
 
 	parser, err := newParser(target, app, ctx)
@@ -320,6 +341,11 @@ func (a App) streams() (stdout, stderr io.Writer) {
 // The list of levels and formats it accepts is in the tag of the field,
 // and a test holds it to the list the logger has, so the two cannot
 // drift apart.
+//
+// The version line is the name and the version. The name is never empty:
+// Parse falls back to the name of the binary. The version is never empty
+// either: Parse falls back to the package variable, which defaults to
+// "dev".
 func newParser(target any, app App, ctx context.Context) (*kong.Kong, error) {
 	stdout, stderr := app.streams()
 	v := app.Version
@@ -330,7 +356,7 @@ func newParser(target any, app App, ctx context.Context) (*kong.Kong, error) {
 	return kong.New(target,
 		kong.Name(app.Name),
 		kong.Description(app.Description),
-		kong.Vars{"prefix": app.EnvPrefix, "version": versionLine(app.Name, v)},
+		kong.Vars{"prefix": app.EnvPrefix, "version": app.Name + " " + v},
 		kong.Writers(stdout, stderr),
 		// kong asks the process to exit when it printed the help or the
 		// version. The request is turned into an error so that the caller
@@ -343,15 +369,6 @@ func newParser(target any, app App, ctx context.Context) (*kong.Kong, error) {
 		kong.Exit(func(code int) { panic(exitRequest{code: code}) }),
 		kong.BindTo(ctx, (*context.Context)(nil)),
 	)
-}
-
-// versionLine is what the --version flag prints.
-//
-// The name is never empty: Parse falls back to the name of the binary.
-// The version is never empty either: Parse falls back to the package
-// variable, which defaults to "dev".
-func versionLine(name, version string) string {
-	return name + " " + version
 }
 
 // processContext returns the context the command line is bound to, and the

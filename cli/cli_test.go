@@ -126,6 +126,56 @@ func TestParseReadsTheLoggingFlags(t *testing.T) {
 	}
 }
 
+// TestParseAcceptsAnEmptyLoggingVariable covers the rule of the family:
+// an empty value is not a wrong value, it means the default.
+//
+// kong refuses an empty value, so the variable is taken out of the way
+// before the parse.
+func TestParseAcceptsAnEmptyLoggingVariable(t *testing.T) {
+	t.Setenv("TESTTOOL_LOG_LEVEL", "")
+	t.Setenv("TESTTOOL_LOG_FORMAT", "")
+
+	var c testCLI
+	var stdout, stderr strings.Builder
+	cmd, err := parse(t, nil, &c, &stdout, &stderr)
+	if err != nil {
+		t.Fatalf("Parse: %v (stderr: %s)", err, stderr.String())
+	}
+	defer cmd.Stop()
+
+	if c.LogLevel != "info" {
+		t.Errorf("LogLevel = %q, want %q", c.LogLevel, "info")
+	}
+	if c.LogFormat != "text" {
+		t.Errorf("LogFormat = %q, want %q", c.LogFormat, "text")
+	}
+}
+
+// TestParseAcceptsAnEmptyLoggingVariableInAFile covers the same rule
+// when the empty value comes from a .env file.
+func TestParseAcceptsAnEmptyLoggingVariableInAFile(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte("TESTTOOL_LOG_LEVEL=\nTESTTOOL_LOG_FORMAT=\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var c testCLI
+	var stdout, stderr strings.Builder
+	cmd, err := parse(t, nil, &c, &stdout, &stderr)
+	if err != nil {
+		t.Fatalf("Parse: %v (stderr: %s)", err, stderr.String())
+	}
+	defer cmd.Stop()
+
+	if c.LogLevel != "info" {
+		t.Errorf("LogLevel = %q, want %q", c.LogLevel, "info")
+	}
+	if c.LogFormat != "text" {
+		t.Errorf("LogFormat = %q, want %q", c.LogFormat, "text")
+	}
+}
+
 func TestParseRejectsAnUnknownLogLevel(t *testing.T) {
 	var stdout, stderr strings.Builder
 	_, err := parse(t, []string{"--log-level=verbose"}, &testCLI{}, &stdout, &stderr)
@@ -809,6 +859,24 @@ func TestParseReportsGlobalsThatAreNotInTheCommandLine(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), "embed cli.Globals in the root command struct") {
 		t.Errorf("stderr = %q, want it to say what is wrong", stderr.String())
+	}
+}
+
+// TestTheEnvNamesMatchTheTags holds the names of the environment
+// variables of the logging options in the code and in the tags together.
+//
+// Parse takes an empty variable out of the way before the parse, so it
+// has to be the same variable that kong reads.
+func TestTheEnvNamesMatchTheTags(t *testing.T) {
+	typ := reflect.TypeOf(Globals{})
+	for name, env := range map[string]string{
+		"LogLevel":  logLevelEnv,
+		"LogFormat": logFormatEnv,
+	} {
+		tag := field(t, typ, name).Tag.Get("kong")
+		if !strings.Contains(tag, "env='${prefix=}"+env+"'") {
+			t.Errorf("the tag of %s does not name %s: %q", name, env, tag)
+		}
 	}
 }
 

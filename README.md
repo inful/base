@@ -36,6 +36,9 @@ Env      $<APP>_LOG_LEVEL      same values as --log-level
          $<APP>_LOG_FORMAT     text|json
          $<APP>_CONFIG         app-specific config path (convention)
 
+         An empty value in one of them is not a wrong value: it means
+         the default, the way the logger reads it.
+
 Order    flag > environment > .env.local > .env > default
 
          The .env files are read from the working directory, and they
