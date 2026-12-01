@@ -37,7 +37,8 @@ Env      $<APP>_LOG_LEVEL      same values as --log-level, in any case
          $<APP>_CONFIG         app-specific config path (convention)
 
          An empty value in one of the two logging ones is not a wrong
-         value: it means the default, the way the logger reads it.
+         value: it means the default, the way the logger reads it. The
+         spaces around a value are ignored too.
 
 Order    flag > environment > .env.local > .env > default
 

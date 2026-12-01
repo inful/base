@@ -206,7 +206,8 @@ var errGlobalsNotFound = errors.New("cli: the globals are not in the command lin
 //
 // The environment variables of the logging options are put in the shape
 // the command line accepts before it reads them: an empty value means
-// the default, and the case of the value does not matter.
+// the default, and neither the case of the value nor the spaces around
+// it matter.
 //
 // It also builds the logger and installs it as slog.Default, so the log
 // of the whole process goes to the stderr of the application. An
@@ -264,25 +265,11 @@ func Parse(args []string, target any, app App) (*Command, error) {
 	loadEnv(app.Name, files, stderr)
 
 	// The environment is read the way the logger reads it: an empty
-	// value is not a wrong value, it means the default, and the case of
-	// the value does not matter. kong refuses both, so the variables are
-	// put in the shape it accepts before the parse.
-	//
-	// This touches the environment of the process, like the .env files
-	// above do.
-	for _, name := range []string{app.EnvPrefix + logLevelEnv, app.EnvPrefix + logFormatEnv} {
-		value, ok := os.LookupEnv(name)
-		if !ok {
-			continue
-		}
-		if value == "" {
-			_ = os.Unsetenv(name)
-			continue
-		}
-		if lower := strings.ToLower(value); lower != value {
-			_ = os.Setenv(name, lower)
-		}
-	}
+	// value is not a wrong value, it means the default, and neither the
+	// case of the value nor the spaces around it matter. kong refuses
+	// all three, so the variables are put in the shape it accepts before
+	// the parse.
+	normaliseEnv(app.EnvPrefix)
 
 	ctx, stop := processContext(app.Parent)
 
@@ -447,6 +434,31 @@ func loadEnv(name string, files []string, stderr io.Writer) {
 		// so the order of the calls is the order of precedence.
 		if err := godotenv.Load(f); err != nil && !errors.Is(err, os.ErrNotExist) {
 			_, _ = fmt.Fprintf(stderr, "%s: %s: %v\n", name, f, err)
+		}
+	}
+}
+
+// normaliseEnv puts the environment variables of the logging options in
+// the shape the command line accepts.
+//
+// The environment is read the way the logger reads it: an empty value is
+// not a wrong value, it means the default, and neither the case of the
+// value nor the spaces around it matter. kong refuses all three, so the
+// variables are put in the shape it accepts before the parse.
+//
+// This touches the environment of the process, like the .env files do.
+func normaliseEnv(prefix string) {
+	for _, name := range []string{prefix + logLevelEnv, prefix + logFormatEnv} {
+		value, ok := os.LookupEnv(name)
+		if !ok {
+			continue
+		}
+		if value == "" {
+			_ = os.Unsetenv(name)
+			continue
+		}
+		if norm := strings.ToLower(strings.TrimSpace(value)); norm != value {
+			_ = os.Setenv(name, norm)
 		}
 	}
 }

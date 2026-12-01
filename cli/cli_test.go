@@ -149,6 +149,29 @@ func TestParseAcceptsALoggingVariableInAnyCase(t *testing.T) {
 	}
 }
 
+// TestParseAcceptsALoggingVariableWithSpacesAroundIt covers the other
+// half of the rule of the family: the logger trims the spaces around a
+// value, so the environment does too.
+func TestParseAcceptsALoggingVariableWithSpacesAroundIt(t *testing.T) {
+	t.Setenv("TESTTOOL_LOG_LEVEL", " debug ")
+	t.Setenv("TESTTOOL_LOG_FORMAT", "\tjson\n")
+
+	var c testCLI
+	var stdout, stderr strings.Builder
+	cmd, err := parse(t, nil, &c, &stdout, &stderr)
+	if err != nil {
+		t.Fatalf("Parse: %v (stderr: %s)", err, stderr.String())
+	}
+	defer cmd.Stop()
+
+	if c.LogLevel != "debug" {
+		t.Errorf("LogLevel = %q, want %q", c.LogLevel, "debug")
+	}
+	if c.LogFormat != "json" {
+		t.Errorf("LogFormat = %q, want %q", c.LogFormat, "json")
+	}
+}
+
 // TestParseAcceptsAnEmptyLoggingVariable covers the rule of the family:
 // an empty value is not a wrong value, it means the default.
 //
@@ -966,6 +989,41 @@ func TestTheExitCodeOfARunnerErrorSurvivesTheWrap(t *testing.T) {
 			Name: "config",
 			Run:  func(context.Context) error { return Errorf(ExitConfig, "the config is broken") },
 		}},
+	})
+	if err == nil {
+		t.Fatal("Run = nil, want the failure of the runner")
+	}
+	if got := ExitCode(err); got != ExitConfig {
+		t.Errorf("exit code = %d, want %d", got, ExitConfig)
+	}
+}
+
+// TestTheExitCodeOfARunnerErrorSurvivesWhenAnotherRunnerNeverStops
+// checks the whole chain: a runner that fails next to one that never
+// stops keeps its error, and that error decides the exit code of the
+// process.
+func TestTheExitCodeOfARunnerErrorSurvivesWhenAnotherRunnerNeverStops(t *testing.T) {
+	release := make(chan struct{})
+	defer close(release)
+
+	err := lifecycle.Run(context.Background(), lifecycle.App{
+		StopTimeout:     50 * time.Millisecond,
+		ShutdownTimeout: 200 * time.Millisecond,
+		Runners: []lifecycle.Runner{
+			{
+				Name: "config",
+				Run:  func(context.Context) error { return Errorf(ExitConfig, "the config is broken") },
+			},
+			{
+				Name: "stuck",
+				Run: func(context.Context) error {
+					<-release
+					return nil
+				},
+				// The Stop function does not unblock the runner.
+				Stop: func(context.Context) error { return nil },
+			},
+		},
 	})
 	if err == nil {
 		t.Fatal("Run = nil, want the failure of the runner")

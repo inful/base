@@ -114,6 +114,7 @@ type App struct {
 // The runners start at the same time. The first runner that fails cancels
 // the others and is reported with its name; the app decides what to exit
 // with. The runners that were cancelled get to close up shop properly.
+// The failure is reported even when another runner never stops.
 //
 // The order of the runners is the order they start in, so the Stop
 // functions run from the last runner to the first. Put what has to stop
@@ -164,6 +165,12 @@ func Run(ctx context.Context, app App) error {
 	// A runner whose Stop was not called keeps its failure.
 	released := make([]atomic.Bool, len(app.Runners))
 
+	// The group only gives up its error when every runner has returned.
+	// A runner that failed next to one that never stops would lose its
+	// error, so the failures are collected here as well. The channel has
+	// room for every runner, so a failure never waits for a reader.
+	failures := make(chan error, len(app.Runners))
+
 	group, groupCtx := errgroup.WithContext(ctx)
 	for i := range app.Runners {
 		runner := app.Runners[i]
@@ -188,7 +195,9 @@ func Run(ctx context.Context, app App) error {
 						slog.String("error", err.Error()))
 					return nil
 				}
-				return fmt.Errorf("runner %q: %w", runner.Name, err)
+				failure := fmt.Errorf("runner %q: %w", runner.Name, err)
+				failures <- failure
+				return failure
 			}
 			return nil
 		})
@@ -203,7 +212,7 @@ func Run(ctx context.Context, app App) error {
 	// would be stopped the hard way ten seconds after it started.
 	<-groupCtx.Done()
 
-	return shutdownRunners(ctx, app, logger, done, released)
+	return shutdownRunners(ctx, app, logger, done, failures, released)
 }
 
 // shutdownRunners stops the runners and releases what they hold.
@@ -215,7 +224,7 @@ func Run(ctx context.Context, app App) error {
 //
 // The whole shutdown shares one deadline. The phases do not add up to more
 // than that.
-func shutdownRunners(ctx context.Context, app App, logger *slog.Logger, done <-chan error, released []atomic.Bool) error {
+func shutdownRunners(ctx context.Context, app App, logger *slog.Logger, done <-chan error, failures <-chan error, released []atomic.Bool) error {
 	stopTimeout := app.StopTimeout
 	if stopTimeout <= 0 {
 		stopTimeout = defaultStopTimeout
@@ -276,6 +285,19 @@ func shutdownRunners(ctx context.Context, app App, logger *slog.Logger, done <-c
 		} else {
 			logger.Error("the runners did not stop even after they were stopped the hard way")
 			forced = fmt.Errorf("the runners did not stop within %s", shutdownTimeout)
+		}
+	}
+
+	// A runner that failed is reported even when another runner never
+	// stops: the group only gives up its error when every runner has
+	// returned, and that never happens when one of them is stuck.
+	//
+	// The failure comes first in the join, so its exit code is the one
+	// the process uses.
+	if runErr == nil {
+		select {
+		case runErr = <-failures:
+		default:
 		}
 	}
 

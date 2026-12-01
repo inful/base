@@ -233,6 +233,42 @@ func TestRunCancelsTheOtherRunnersWhenOneFails(t *testing.T) {
 	}
 }
 
+// TestRunReportsAFailureWhenAnotherRunnerNeverStops covers the case
+// where the reason for the failure would be lost. The group only gives
+// up its error when every runner has returned, and a runner that never
+// stops means that never happens.
+func TestRunReportsAFailureWhenAnotherRunnerNeverStops(t *testing.T) {
+	release := make(chan struct{})
+	defer close(release)
+
+	failure := errors.New("the database is down")
+	err := Run(context.Background(), App{
+		StopTimeout:     50 * time.Millisecond,
+		ShutdownTimeout: 200 * time.Millisecond,
+		Runners: []Runner{
+			{
+				Name: "bad",
+				Run:  func(context.Context) error { return failure },
+			},
+			{
+				Name: "stuck",
+				Run: func(context.Context) error {
+					<-release
+					return nil
+				},
+				// The Stop function does not unblock the runner.
+				Stop: func(context.Context) error { return nil },
+			},
+		},
+	})
+	if err == nil {
+		t.Fatal("Run = nil, want the failure of the runner")
+	}
+	if !errors.Is(err, failure) {
+		t.Errorf("Run = %v, want it to carry the failure", err)
+	}
+}
+
 func TestRunNamesTheFailingRunner(t *testing.T) {
 	err := Run(context.Background(), App{
 		Runners: []Runner{{
