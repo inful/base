@@ -11,8 +11,10 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/inful/base/cli"
+	"github.com/inful/base/lifecycle"
 	"github.com/inful/base/logging"
 )
 
@@ -26,6 +28,23 @@ func (r *runCmd) Run(ctx context.Context, c *CLI, logger *slog.Logger) error {
 	return nil
 }
 
+// serveCmd is the long-running command of the tool in the examples. It
+// supervises a service of its own.
+type serveCmd struct{}
+
+func (s *serveCmd) Run(ctx context.Context, c *CLI, logger *slog.Logger) error {
+	return lifecycle.Run(ctx, lifecycle.App{
+		Logger: logger,
+		Runners: []lifecycle.Runner{{
+			Name: "worker",
+			Run: func(ctx context.Context) error {
+				<-ctx.Done()
+				return ctx.Err()
+			},
+		}},
+	})
+}
+
 // CLI is the root command of the tool in the examples. It embeds the
 // shared globals, so it has the same flags and the same environment
 // variables as every other tool in the family.
@@ -34,8 +53,9 @@ type CLI struct {
 
 	Version cli.VersionFlag `name:"version" help:"Show the version and exit."`
 
-	Config string `name:"config" default:"mytool.yaml"`
-	Run    runCmd `cmd:"" default:"1"`
+	Config string   `name:"config" default:"mytool.yaml"`
+	Run    runCmd   `cmd:"" default:"1"`
+	Serve  serveCmd `cmd:""`
 
 	pages int
 }
@@ -167,6 +187,39 @@ func ExampleApp_parent() {
 	fmt.Println("the command's context is done:", cmd.Ctx.Err() != nil)
 	// Output:
 	// the command's context is done: true
+}
+
+// Example_serve shows a command that supervises a service of its own.
+//
+// The context that the command receives is the one that cli.Parse handed
+// over, so the signal that stops the process reaches the runner.
+func Example_serve() {
+	var c CLI
+	var stdout, stderr strings.Builder
+
+	cmd, err := cli.Parse([]string{"serve"}, &c, cli.App{
+		Name:     "mytool",
+		Globals:  &c.Globals,
+		EnvFiles: []string{},
+		Stdout:   &stdout,
+		Stderr:   &stderr,
+	})
+	if err != nil {
+		fmt.Println("error:", err)
+		return
+	}
+	defer cmd.Stop()
+
+	// The process is asked to stop, the way an operator does it.
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		cmd.Stop()
+	}()
+
+	err = cmd.Context.Run(&c, cmd.Logger)
+	fmt.Println("error:", err)
+	// Output:
+	// error: <nil>
 }
 
 func ExampleErrorf() {

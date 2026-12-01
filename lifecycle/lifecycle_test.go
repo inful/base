@@ -362,6 +362,62 @@ func TestRunNeedsACancellableContext(t *testing.T) {
 	}
 }
 
+// TestRunReportsAFailureThatArrivesDuringTheHardStop covers a runner
+// that fails for real while another runner is being stopped the hard
+// way. The hard stop released the other runner, not this one, so the
+// failure is a failure and it is reported.
+func TestRunReportsAFailureThatArrivesDuringTheHardStop(t *testing.T) {
+	release := make(chan struct{})
+	started := make(chan struct{})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	go func() {
+		<-started
+		cancel()
+	}()
+
+	err := Run(ctx, App{
+		StopTimeout:     50 * time.Millisecond,
+		ShutdownTimeout: 300 * time.Millisecond,
+		Runners: []Runner{
+			{
+				// This one is listed first, so its Stop is called last.
+				// It fails while the other one is being stopped.
+				Name: "failing",
+				Run: func(context.Context) error {
+					close(started)
+					<-release
+					return errors.New("the database is down")
+				},
+				Stop: func(ctx context.Context) error {
+					<-ctx.Done()
+					return ctx.Err()
+				},
+			},
+			{
+				Name: "stuck",
+				Run: func(context.Context) error {
+					<-release
+					return nil
+				},
+				Stop: func(ctx context.Context) error {
+					close(release)
+					<-ctx.Done()
+					return ctx.Err()
+				},
+			},
+		},
+	})
+	if err == nil {
+		t.Fatal("Run = nil, want the failure of the runner")
+	}
+	if got := err.Error(); !strings.Contains(got, "failing") {
+		t.Errorf("Run error = %q, want it to name the runner that failed", got)
+	}
+}
+
 // TestRunDoesNotReportTheErrorOfARunnerTheHardStopReleased covers the
 // branch where the hard stop released the runner and the runner ended
 // with an error. The hard stop is the designed way to end a runner that

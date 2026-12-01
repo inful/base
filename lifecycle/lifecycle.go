@@ -146,6 +146,10 @@ type App struct {
 // other runners. Any other error is returned with the name of the runner
 // that produced it.
 //
+// A runner that the hard stop released is a clean shutdown: the error it
+// ends with is the shutdown, not a failure. A runner whose Stop function
+// was not called keeps its failure.
+//
 // With no runners Run returns straight away.
 func Run(ctx context.Context, app App) error {
 	logger := app.Logger
@@ -153,14 +157,16 @@ func Run(ctx context.Context, app App) error {
 		logger = slog.Default()
 	}
 
-	// stopping tells the runners that the Stop functions have been
+	// released tells each runner that its own Stop function has been
 	// called. An error that arrives after that is the shutdown, not a
 	// failure: the runner was released by the hard stop, and the hard
 	// stop is the designed way to end a runner that ignored its context.
-	var stopping atomic.Bool
+	// A runner whose Stop was not called keeps its failure.
+	released := make([]atomic.Bool, len(app.Runners))
 
 	group, groupCtx := errgroup.WithContext(ctx)
-	for _, runner := range app.Runners {
+	for i := range app.Runners {
+		runner := app.Runners[i]
 		if runner.Run == nil {
 			continue
 		}
@@ -174,7 +180,7 @@ func Run(ctx context.Context, app App) error {
 			// runners.
 			cancelled := errors.Is(err, context.Canceled) && ctx.Err() != nil
 			if err != nil && !cancelled {
-				if stopping.Load() {
+				if released[i].Load() {
 					// The hard stop released this runner. Its error is
 					// the shutdown, not a failure.
 					logger.Debug("the hard stop released the runner",
@@ -197,7 +203,7 @@ func Run(ctx context.Context, app App) error {
 	// would be stopped the hard way ten seconds after it started.
 	<-groupCtx.Done()
 
-	return shutdownRunners(ctx, app, logger, done, &stopping)
+	return shutdownRunners(ctx, app, logger, done, released)
 }
 
 // shutdownRunners stops the runners and releases what they hold.
@@ -209,7 +215,7 @@ func Run(ctx context.Context, app App) error {
 //
 // The whole shutdown shares one deadline. The phases do not add up to more
 // than that.
-func shutdownRunners(ctx context.Context, app App, logger *slog.Logger, done <-chan error, stopping *atomic.Bool) error {
+func shutdownRunners(ctx context.Context, app App, logger *slog.Logger, done <-chan error, released []atomic.Bool) error {
 	stopTimeout := app.StopTimeout
 	if stopTimeout <= 0 {
 		stopTimeout = defaultStopTimeout
@@ -240,14 +246,20 @@ func shutdownRunners(ctx context.Context, app App, logger *slog.Logger, done <-c
 	defer stop()
 
 	stops := make([]func(context.Context) error, 0, len(app.Runners))
-	for _, runner := range app.Runners {
-		if runner.Stop != nil {
-			stops = append(stops, runner.Stop)
+	for i := range app.Runners {
+		runner := app.Runners[i]
+		if runner.Stop == nil {
+			continue
 		}
+		flag := &released[i]
+		stops = append(stops, func(ctx context.Context) error {
+			// The Stop function of this runner is about to be called. A
+			// runner that ends because of it is the shutdown, not a
+			// failure.
+			flag.Store(true)
+			return runner.Stop(ctx)
+		})
 	}
-	// The Stop functions are about to be called. A runner that ends
-	// because of them is the shutdown, not a failure.
-	stopping.Store(true)
 	stopErr := shutdown(shutdownCtx, stops...)
 
 	// The runners that were stuck had their Stop called; give them the

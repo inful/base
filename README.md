@@ -57,6 +57,8 @@ Exit     0  success
 
 Errors   <name>: <error>
          Try '<name> --help' for usage.
+         The second line is for a command line the user got wrong. A
+         fault in the tool itself is one line: the help would not help.
 
 Version  <name> <version>    # -X github.com/inful/base/cli.Version=v1.2.3
 ```

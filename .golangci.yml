@@ -1,7 +1,7 @@
 # golangci-lint v2 configuration for base.
 #
-# v2 enables all linters by default; we explicitly enable the ones we
-# want. The v2 schema moved exclusions under `linters.exclusions`:
+# v2 enables the standard set by default; the list below adds to it. The
+# v2 schema moved exclusions under `linters.exclusions`:
 #   - paths:  directories or files to skip
 #   - rules:  per-linter/text/path exclusions
 

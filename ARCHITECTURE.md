@@ -57,8 +57,9 @@ thirty seconds to stop has room for it.
 
 A runner that the hard stop released is a clean shutdown: the hard stop is
 the designed way to end a runner that ignored its context, so using it is
-not a failure. A runner that did not stop even after it is reported, and
-the process exits non-zero.
+not a failure. The hard stop releases one runner at a time, so a runner
+whose `Stop` function was not called yet keeps its failure. A runner that
+did not stop even after it is reported, and the process exits non-zero.
 
 ## What is deliberately not here
 
@@ -91,6 +92,8 @@ Every one of these is a decision, not an oversight.
   runners to stop.
 - A `Stop` function that panics ends the shutdown: the ones after it are
   not called.
+- A runner that panics takes the process down. The other runners are not
+  stopped: the work in flight is lost, and there is no clean shutdown.
 - A `Stop` function that ignores the context it is given holds the
   shutdown for as long as it likes. The deadline only helps the ones that
   honour it, and `http.Server.Shutdown` does.
