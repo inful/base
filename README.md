@@ -179,18 +179,19 @@ it is reported and it stops the others.
 
 **A goroutine cannot be killed.** There is no way to force a runner to stop
 by cancelling its context, so the shutdown is in two phases. The
-cancellation asks the runners to stop; they get `StopTimeout` to do it on
-their own; the ones that did not are stopped the hard way, by calling their
-`Stop` function.
+cancellation asks the runners to stop; they get at most `StopTimeout` to do
+it on their own; the ones that did not are stopped the hard way, by calling
+their `Stop` function.
 
 **The whole shutdown shares one deadline**, `ShutdownTimeout` — twenty
 seconds by default. The grace period, the `Stop` functions and the last
 wait all fit inside it, so the phases do not add up. A container that gives
 the process thirty seconds to stop has room for it. The grace period is at
 most half of the deadline, so a short deadline still leaves room for the
-hard stop. A runner that the hard stop released is a clean shutdown; a
-runner that did not stop even then is reported, and the process exits
-non-zero.
+hard stop. A runner that the hard stop released is a clean shutdown; the
+error it ends with is written to the log at error level, so a failure that
+arrives during the hard stop does not disappear. A runner that did not stop
+even then is reported, and the process exits non-zero.
 
 `Stop` is what makes that work. It must close the thing the runner is
 blocked on — the listener, the channel, the select — and it must be safe to

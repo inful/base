@@ -75,6 +75,9 @@ type Runner struct {
 	Name string
 	// Run blocks until the runner is stopped. It should return when the
 	// context is done, and it must not wait for its own Stop.
+	//
+	// A runner that was closed on purpose returns nil: the hard stop
+	// writes the error of a runner that ends with one at error level.
 	Run func(context.Context) error
 	// Stop releases what the runner holds and unblocks Run.
 	//
@@ -123,11 +126,11 @@ type App struct {
 // first at the end of the list.
 //
 // The shutdown is in two phases. The cancellation asks the runners to
-// stop. They get StopTimeout to do it on their own. The ones that did not
-// are stopped the hard way: their Stop function is called, which closes
-// whatever they were blocked on. A runner that had to be stopped this way
-// is reported, because a process that could not shut itself down cleanly
-// is not a process that shut down cleanly.
+// stop. They get at most StopTimeout to do it on their own. The ones that
+// did not are stopped the hard way: their Stop function is called, which
+// closes whatever they were blocked on. A runner that had to be stopped
+// this way is reported, because a process that could not shut itself down
+// cleanly is not a process that shut down cleanly.
 //
 // The whole shutdown shares one deadline, ShutdownTimeout. The phases do
 // not add up to more than that, so a container that gives the process
@@ -152,8 +155,10 @@ type App struct {
 // error is returned with the name of the runner that produced it.
 //
 // A runner that the hard stop released is a clean shutdown: the error it
-// ends with is the shutdown, not a failure. A runner whose Stop function
-// was not called keeps its failure.
+// ends with is the shutdown, not a failure. It is written to the log at
+// error level, so a failure that arrives during the hard stop does not
+// disappear. A runner whose Stop function was not called keeps its
+// failure.
 //
 // With no runners Run returns straight away.
 func Run(ctx context.Context, app App) error {
@@ -193,8 +198,14 @@ func Run(ctx context.Context, app App) error {
 			if err != nil && !cancelled {
 				if released[i].Load() {
 					// The hard stop released this runner. Its error is
-					// the shutdown, not a failure.
-					logger.Debug("the hard stop released the runner",
+					// the shutdown, not a failure, so the process
+					// exits with the code of a clean stop.
+					//
+					// The error is written at error level: a failure
+					// that arrives during the hard stop must not
+					// disappear. A runner that was closed on purpose
+					// ends with nil and writes nothing.
+					logger.Error("the hard stop released the runner, and it ended with an error",
 						slog.String("runner", runner.Name),
 						slog.String("error", err.Error()))
 					return nil

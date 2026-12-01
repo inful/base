@@ -3,8 +3,10 @@
 package lifecycle
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"os"
 	"strings"
 	"sync"
@@ -517,6 +519,50 @@ func TestRunNeedsACancellableContext(t *testing.T) {
 	case err := <-done:
 		t.Fatalf("Run returned (%v) even though the context was never cancelled", err)
 	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+// TestRunLogsTheErrorOfARunnerTheHardStopReleased covers the promise that
+// a failure that arrives during the hard stop does not disappear: the
+// runner was released, so the shutdown is clean, but the error it ended
+// with is written at error level.
+func TestRunLogsTheErrorOfARunnerTheHardStopReleased(t *testing.T) {
+	var log bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&log, nil))
+
+	release := make(chan struct{})
+	started := make(chan struct{})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	go func() {
+		<-started
+		cancel()
+	}()
+
+	err := Run(ctx, App{
+		Logger:          logger,
+		StopTimeout:     50 * time.Millisecond,
+		ShutdownTimeout: time.Second,
+		Runners: []Runner{{
+			Name: "stuck",
+			Run: func(context.Context) error {
+				close(started)
+				<-release
+				return errors.New("the server was closed")
+			},
+			Stop: func(context.Context) error {
+				close(release)
+				return nil
+			},
+		}},
+	})
+	if err != nil {
+		t.Errorf("Run = %v, want nil: the hard stop released the runner", err)
+	}
+	if !strings.Contains(log.String(), "the server was closed") {
+		t.Errorf("the log = %q, want the error of the runner", log.String())
 	}
 }
 

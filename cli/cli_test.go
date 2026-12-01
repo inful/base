@@ -173,6 +173,32 @@ func TestParseAcceptsALoggingVariableWithSpacesAroundIt(t *testing.T) {
 	}
 }
 
+// TestParseAcceptsALoggingVariableWithOnlySpaces covers the last half
+// of the rule of the family: a value that holds only spaces is the same
+// thing as an empty one, it means the default.
+//
+// kong refuses a variable that exists with an empty value, so the
+// variable is taken out of the way before the parse.
+func TestParseAcceptsALoggingVariableWithOnlySpaces(t *testing.T) {
+	t.Setenv("TESTTOOL_LOG_LEVEL", "   ")
+	t.Setenv("TESTTOOL_LOG_FORMAT", "\t\n ")
+
+	var c testCLI
+	var stdout, stderr strings.Builder
+	cmd, err := parse(t, nil, &c, &stdout, &stderr)
+	if err != nil {
+		t.Fatalf("Parse: %v (stderr: %s)", err, stderr.String())
+	}
+	defer cmd.Stop()
+
+	if c.LogLevel != "info" {
+		t.Errorf("LogLevel = %q, want %q", c.LogLevel, "info")
+	}
+	if c.LogFormat != "text" {
+		t.Errorf("LogFormat = %q, want %q", c.LogFormat, "text")
+	}
+}
+
 // TestParseAcceptsAnEmptyLoggingVariable covers the rule of the family:
 // an empty value is not a wrong value, it means the default.
 //

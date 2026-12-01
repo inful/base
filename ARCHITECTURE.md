@@ -39,7 +39,7 @@ every tool.
 `lifecycle.Run` stops a service in two phases, because a goroutine cannot
 be killed and a context is advisory.
 
-1. **Ask.** The cancellation asks the runners to stop. They get
+1. **Ask.** The cancellation asks the runners to stop. They get at most
    `StopTimeout` to do it on their own. The grace period starts when the
    runners are asked to stop — when the process is interrupted, when a
    runner fails, or when they all finish — and not when `Run` is called,
@@ -60,7 +60,9 @@ context.
 
 A runner that the hard stop released is a clean shutdown: the hard stop is
 the designed way to end a runner that ignored its context, so using it is
-not a failure. The hard stop releases one runner at a time, so a runner
+not a failure. The error the runner ends with is written to the log at
+error level, so a failure that arrives during the hard stop does not
+disappear. The hard stop releases one runner at a time, so a runner
 whose `Stop` function was not called yet keeps its failure. A runner that
 did not stop even after it is reported, and the process exits non-zero.
 The failure of a runner is reported even when another runner never stops,
@@ -108,6 +110,7 @@ Every one of these is a decision, not an oversight.
   so a runner that never stops leaves it behind. That is harmless for a
   tool that exits, and a leak for a long-lived process that restarts a
   runner.
-- A runner that ignores its context waits for the whole `StopTimeout`
-  before it is stopped the hard way. A runner that watches the context
-  and ends when it is done stops right away.
+- A runner that ignores its context waits for the grace period before it
+  is stopped the hard way. The grace period is at most `StopTimeout`, and
+  at most half of the deadline. A runner that watches the context and
+  ends when it is done stops right away.

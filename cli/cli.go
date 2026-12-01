@@ -421,7 +421,7 @@ var defaultEnvFiles = []string{".env.local", ".env"}
 // The rules are the same in every tool:
 //
 //   - The environment of the process wins over every file.
-//   - A later file wins over an earlier one, so .env.local beats .env.
+//   - An earlier file wins over a later one, so .env.local beats .env.
 //   - A file that does not exist is not an error.
 //   - A file that cannot be parsed is reported and skipped; the tool still runs.
 //
@@ -453,11 +453,15 @@ func normaliseEnv(prefix string) {
 		if !ok {
 			continue
 		}
-		if value == "" {
+		// A value that holds only spaces is the same thing as an empty
+		// one: the default. kong refuses a variable that exists with an
+		// empty value, so the variable is taken out of the way.
+		norm := strings.ToLower(strings.TrimSpace(value))
+		if norm == "" {
 			_ = os.Unsetenv(name)
 			continue
 		}
-		if norm := strings.ToLower(strings.TrimSpace(value)); norm != value {
+		if norm != value {
 			_ = os.Setenv(name, norm)
 		}
 	}
