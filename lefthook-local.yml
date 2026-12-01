@@ -1,0 +1,53 @@
+# yaml-language-server: $schema=https://lefthook.dev/schema.json
+#
+# ─── Local overrides of the shared lefthook config ───────────────────────
+# The shared config gates its Go hooks on "*.go", which in lefthook means a
+# Go file in the repository ROOT. Every Go file in this repository is in a
+# package directory, so the shared gofmt, go vet, golangci-lint and go test
+# hooks never fired here - they skipped in silence, which is the failure
+# mode the shared config warns about for its own hooks.
+#
+# These four are the same commands with a glob that matches the files this
+# repository actually has. The shared ones stay in place: they skip for the
+# same reason and cost nothing.
+#
+# This file overrides the shared config because lefthook merges it after
+# the remote. The shared repo is the right place for the fix; this is here
+# so a fresh clone of this repository has working hooks today.
+#
+# The shared repo asks consumers to gitignore this file so an override
+# stays personal. This one is tracked on purpose: the override is a fact
+# about this repository, not a preference, and a clone without it would
+# have hooks that skip in silence.
+
+min_version: 2.1.0
+
+pre-commit:
+  commands:
+    gofmt:
+      glob: "**/*.go"
+      run: gofmt -l {staged_files} | (! grep .)
+      stage_fixed: true
+      skip:
+        - run: "! command -v gofmt"
+        - run: "test ! -f go.mod"
+
+    govet:
+      glob: "**/*.go"
+      run: go vet ./...
+      skip:
+        - run: "! command -v go"
+        - run: "test ! -f go.mod"
+
+    golangci-lint:
+      glob: "**/*.go"
+      run: golangci-lint run --timeout 5m ./...
+      skip:
+        - run: "! command -v golangci-lint"
+
+    go-test:
+      glob: "**/*.go"
+      run: go test -race -count=1 -short ./...
+      skip:
+        - run: "! command -v go"
+        - run: "test ! -f go.mod"

@@ -53,6 +53,15 @@ jobs:
       - name: Run tests with race detector
         run: go test -race ./...
 
+      - name: Run govulncheck
+        # The official Go vulnerability scanner. It reports the
+        # vulnerabilities the code can actually reach, not every CVE in
+        # every module in the graph. A new CVE in kong, godotenv or
+        # x/sync fails the build.
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          govulncheck ./...
+
       - name: Run golangci-lint
         uses: golangci/golangci-lint-action@v7
         with:

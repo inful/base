@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=https://lefthook.dev/schema.json
+#
+# ─── Canonical consumer lefthook.yml ───────────────────────────────────────
+# Centralized config imported from github.com/inful/lefthooks@v0.5.0.
+#
+# Shared hooks include gofmt, go vet, golangci-lint, go test -race,
+# govulncheck, markdownlint, conventional-commit checks,
+# trailing-whitespace / merge-conflict / large-file guards, and more —
+# each self-gated by glob + skip conditions so they only fire when the
+# project's shape permits.
+#
+# See https://github.com/inful/lefthooks for the full hook inventory.
+#
+# To reproduce locally: `lefthook install`. Hooks then run automatically
+# on every `git commit` (pre-commit), `git commit -m "..."` (commit-msg),
+# and `git push` (pre-push).
+#
+# CI covers the Go suite: go vet, golangci-lint, go test -race and
+# govulncheck. The DOCUMENT hooks — markdownlint, typos, gitleaks,
+# shellcheck, actionlint, hadolint — run on the author's machine and
+# nowhere else, so a contributor without lefthook installed gets none of
+# them. Those tools need their binaries on PATH.
+
+min_version: 2.1.0
+
+remotes:
+  - git_url: https://github.com/inful/lefthooks.git
+    ref: v0.5.0
+    configs:
+      - lefthook.yml
+
