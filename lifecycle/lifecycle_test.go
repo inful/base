@@ -86,20 +86,6 @@ func TestShutdownRunsEveryFunctionAndJoinsTheErrors(t *testing.T) {
 	}
 }
 
-func TestShutdownSkipsAFunctionThatIsNotThere(t *testing.T) {
-	called := false
-	err := shutdown(context.Background(),
-		nil,
-		func(context.Context) error { called = true; return nil },
-	)
-	if err != nil {
-		t.Fatalf("shutdown: %v", err)
-	}
-	if !called {
-		t.Error("the function that was there was not called")
-	}
-}
-
 // TestRunStopsWhenTheDeadlineIsSpent covers the shutdown when there is no
 // time left for the grace period or for the last wait.
 func TestRunStopsWhenTheDeadlineIsSpent(t *testing.T) {

@@ -7,10 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
-	"os/signal"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/inful/base/cli"
@@ -163,8 +160,9 @@ func ExampleApp_parent() {
 	var stdout, stderr strings.Builder
 
 	// The application owns the life of the process: it builds the context
-	// and hands it over, and the commands get a child of it.
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	// and hands it over, and the commands get a child of it. The signal
+	// handling is the one of the family, so no tool can get it wrong.
+	ctx, stop := lifecycle.SignalContext(context.Background())
 	defer stop()
 
 	cmd, err := cli.Parse([]string{"run"}, &c, cli.App{

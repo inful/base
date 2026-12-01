@@ -58,7 +58,8 @@ Exit     0  success
 Errors   <name>: <error>
          Try '<name> --help' for usage.
          The second line is for a command line the user got wrong. A
-         fault in the tool itself is one line: the help would not help.
+         fault in the tool itself is one line and exits 7: the help
+         would not help.
 
 Version  <name> <version>    # -X github.com/inful/base/cli.Version=v1.2.3
 ```
@@ -243,8 +244,8 @@ stop for a reason of its own — passes its own context, and `cmd.Ctx` is a
 child of it:
 
 ```go
-ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-defer cancel()
+ctx, stop := lifecycle.SignalContext(context.Background())
+defer stop()
 
 cmd, err := cli.Parse(args, &c, cli.App{
     Parent: ctx,

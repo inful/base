@@ -473,33 +473,37 @@ func TestParseReportsACommandLineItCannotBuild(t *testing.T) {
 	}
 }
 
-// TestParseReportsAnInvalidLogLevel covers the branch where the level that
-// reaches the logger is not one the logger understands. It happens when
-// the two lists of levels drift apart: kong accepts a value that the
-// logger does not.
-func TestParseReportsAnInvalidLogLevel(t *testing.T) {
-	// A command line without the globals: kong never fills them, so the
-	// level stays what the application put there.
-	var c struct {
-		Version VersionFlag `name:"version"`
+// TestParseReportsGlobalsThatAreNotInTheCommandLineEvenWhenTheToolFilled
+// Them covers the case where the application hands Parse a Globals it
+// filled itself.
+//
+// kong does not write into that Globals, so the check has to notice that
+// on its own: otherwise the logging options of the user are ignored
+// without a word.
+func TestParseReportsGlobalsThatAreNotInTheCommandLineEvenWhenTheToolFilledThem(t *testing.T) {
+	type subCmd struct {
+		Globals
 	}
-	globals := &Globals{LogLevel: "verbose", LogFormat: "text"}
+	var c struct {
+		Run subCmd `cmd:"" default:"1"`
+	}
 
+	globals := &Globals{LogLevel: "debug"}
 	var stdout, stderr strings.Builder
-	_, err := Parse(nil, &c, App{
+	_, err := Parse([]string{"run", "--log-level=debug"}, &c, App{
 		Name:    "testtool",
 		Globals: globals,
 		Stdout:  &stdout,
 		Stderr:  &stderr,
 	})
 	if err == nil {
-		t.Fatal("Parse accepted a log level the logger does not know")
+		t.Fatal("Parse accepted globals that are not in the command line")
 	}
-	if got := ExitCode(err); got != ExitConfig {
-		t.Errorf("exit code = %d, want %d", got, ExitConfig)
+	if got := ExitCode(err); got != ExitInternal {
+		t.Errorf("exit code = %d, want %d", got, ExitInternal)
 	}
-	if !strings.Contains(stderr.String(), "level must be one of") {
-		t.Errorf("stderr = %q, want it to name the levels", stderr.String())
+	if !strings.Contains(stderr.String(), "embed cli.Globals in the root command struct") {
+		t.Errorf("stderr = %q, want it to say what is wrong", stderr.String())
 	}
 }
 
@@ -800,8 +804,8 @@ func TestParseReportsGlobalsThatAreNotInTheCommandLine(t *testing.T) {
 	if err == nil {
 		t.Fatal("Parse accepted globals that are not in the command line")
 	}
-	if got := ExitCode(err); got != ExitConfig {
-		t.Errorf("exit code = %d, want %d", got, ExitConfig)
+	if got := ExitCode(err); got != ExitInternal {
+		t.Errorf("exit code = %d, want %d", got, ExitInternal)
 	}
 	if !strings.Contains(stderr.String(), "embed cli.Globals in the root command struct") {
 		t.Errorf("stderr = %q, want it to say what is wrong", stderr.String())

@@ -255,6 +255,13 @@ func Parse(args []string, target any, app App) (*Command, error) {
 		return nil, &Error{Code: ExitInternal, Err: err}
 	}
 
+	// kong writes the defaults into the globals it finds, so an empty
+	// level after the parse means it did not find them. Emptying them
+	// first makes that true even when the application filled them: kong
+	// overwrites whatever was there with its own defaults anyway.
+	app.Globals.LogLevel = ""
+	app.Globals.LogFormat = ""
+
 	kctx, err := parseArgs(parser, args)
 	if err != nil {
 		stop()
@@ -270,17 +277,23 @@ func Parse(args []string, target any, app App) (*Command, error) {
 	// level means it did not find them: the application gave Parse a copy
 	// that is not the one in the command line. The logging options would
 	// be ignored without a word.
+	//
+	// The fault is in the tool, not in the configuration of the user, so
+	// it is the exit code for anything else.
 	if app.Globals.LogLevel == "" {
 		stop()
 		_, _ = fmt.Fprintf(stderr, "%s: %s\n", app.Name, errGlobalsNotFound)
-		return nil, &Error{Code: ExitConfig, Err: errGlobalsNotFound}
+		return nil, &Error{Code: ExitInternal, Err: errGlobalsNotFound}
 	}
 
 	logger, err := logging.Setup(stderr, app.Globals.LogFormat, app.Globals.LogLevel)
 	if err != nil {
+		// The level comes from the list in the command line, so the logger
+		// only refuses it when the two lists have drifted apart. That is a
+		// fault in this library, not in the command line of the user.
 		stop()
 		_, _ = fmt.Fprintf(stderr, "%s: %v\n", app.Name, err)
-		return nil, &Error{Code: ExitConfig, Err: err}
+		return nil, &Error{Code: ExitInternal, Err: err}
 	}
 
 	return &Command{Context: kctx, Logger: logger, Ctx: ctx, Stop: stop}, nil

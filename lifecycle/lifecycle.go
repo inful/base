@@ -62,9 +62,6 @@ func SignalContext(parent context.Context) (context.Context, context.CancelFunc)
 func shutdown(ctx context.Context, fns ...func(context.Context) error) error {
 	var errs []error
 	for _, fn := range slices.Backward(fns) {
-		if fn == nil {
-			continue
-		}
 		if err := fn(ctx); err != nil {
 			errs = append(errs, err)
 		}
