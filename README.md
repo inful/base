@@ -83,6 +83,8 @@ Errors   <name>: <error>
          would not help. A tool that checks its configuration while the
          command line is parsed says what kind of problem it is, and
          keeps that code.
+         A command that panics exits with 7 as well, and the panic is
+         written to the log with its stack.
 
 Version  <name> <version>    # -X github.com/inful/base/cli.Version=v1.2.3
 ```
@@ -90,7 +92,7 @@ Version  <name> <version>    # -X github.com/inful/base/cli.Version=v1.2.3
 ## logging
 
 ```go
-logger, err := logging.Setup(os.Stderr, "json", "debug")
+logger, err := logging.Setup(os.Stderr, "debug", "json")
 if err != nil {
     return err
 }
@@ -101,6 +103,9 @@ logger.Info("starting", slog.String("addr", addr))
 package that changes global state. It also sends the standard `log` package
 through the same logger, so a `log.Printf` writes in the same shape as a
 `logger.Info`. `New` returns the same logger without touching the global one.
+
+The level comes first, the way the flags and the globals of the family put
+it: `--log-level` before `--log-format`.
 
 An unknown format or level is an **error**, not a silent fallback: a typo in
 `LOG_FORMAT` must not quietly change the shape of a running service's output.
@@ -140,7 +145,10 @@ func newLogger(cfg Config) (*slog.Logger, error) {
     if err != nil {
         return nil, fmt.Errorf("the log format in the configuration: %w", err)
     }
-    return logging.New(os.Stderr, string(format), string(level))
+    // Setup, not New: the tool reads the file after the command line is
+    // parsed, so the logger of the parse has to be replaced. A logger
+    // that is not installed is a logger the process does not use.
+    return logging.Setup(os.Stderr, string(level), string(format))
 }
 ```
 
@@ -236,7 +244,7 @@ if err != nil {
 	return err
 }
 
-err = lifecycle.Run(cmd.Ctx, lifecycle.App{
+err = lifecycle.Run(cmd.Context, lifecycle.App{
 	Logger:  cmd.Logger,
 	Runners: []lifecycle.Runner{{Name: "http", Run: srv.Run, Stop: srv.Stop}},
 })
@@ -261,10 +269,11 @@ here. The server runs once: the listener is closed when it stops.
 
 The timeouts are the defaults of the server: 15 seconds for the request,
 5 seconds for the headers, 120 seconds for a connection that stays idle.
-The timeout for the answer is off, because a handler that streams its
-answer would be cut off in the middle of it. A timeout that is not
-positive is the default: a negative one would turn the timeout off, and
-a timeout that is off is a hole a slow client walks into.
+For those three, a value that is not positive is the default: a negative
+one would turn the timeout off, and a timeout that is off is a hole a slow
+client walks into. The timeout for the answer is the other way round: it
+is off by default, because a handler that streams its answer would be cut
+off in the middle of it.
 
 The middleware is a plain `func(http.Handler) http.Handler`, so a router
 that takes its own middleware, chi for instance, can use it as well:
@@ -278,9 +287,14 @@ router.Use(server.Chain(logger))
 also there on their own: `server.Logging`, `server.Recover` and
 `server.RequestID`.
 
+The server serves the handler as it is, so a tool of the family always
+wraps it with `Chain`: a handler that is not wrapped has no access log, no
+request ID and no panic recovery, and nothing says so.
+
 The whole program — the command line, the logger, the server and the
 lifecycle — is in the examples of the package, so it cannot drift away
-from this page.
+from this page. The examples load no `.env` file, because a test must not
+read the directory it runs in; a tool of the family usually wants them.
 
 ## Composing them
 
@@ -291,7 +305,6 @@ cmd, err := cli.Parse(args, &c, cli.App{
     Name:        "mytool",
     Description: "Do the thing.",
     EnvPrefix:   "MYTOOL_",
-    Globals:     &c.Globals,
     Stdout:      stdout,
     Stderr:      stderr,
 })
@@ -301,11 +314,10 @@ if err != nil {
 defer cmd.Stop()
 ```
 
-`cli.Globals` has to be embedded in the **root** command struct, and
-`Globals` has to point at that copy. kong fills the globals in the struct
-it parses, so a copy in a subcommand is filled instead of this one — and
-the logging options would be ignored without a word. `Parse` notices that
-and says so.
+`cli.Globals` has to be embedded in the **root** command struct. `Parse`
+finds that copy itself — kong fills the globals in the struct it parses, so
+a copy in a subcommand is filled instead of the one the logger is built
+from — and it says so when the root has no globals at all.
 
 `Name` is the name of the tool in the help and in the error messages. A
 tool that leaves it out gets the name of the binary.
@@ -319,18 +331,24 @@ A one-shot tool runs the command and exits with a code from the table
 above:
 
 ```go
-if err := cmd.Context.Run(&c, cmd.Logger); err != nil {
+if err := cmd.Run(&c); err != nil {
     cmd.Logger.Error("failed", logging.Error(err))
     return cli.ExitCode(err)
 }
 return cli.ExitOK
 ```
 
+`cmd.Run` runs the command the command line selected, with the logger of
+the command line. A command that panics is caught: the panic is written to
+the log with its stack, and the process exits with **7** — the code of the
+family for a failure. Go ends a process that panics with 2, and the
+family reads 2 as a broken configuration.
+
 The application owns the life of the process. With no `Parent`, `cli.Parse`
 gives the standard of the family: a context that is cancelled when the
 process receives SIGINT or SIGTERM. An application that wants to own that
 lifetime — to handle a signal itself, to run inside another program, or to
-stop for a reason of its own — passes its own context, and `cmd.Ctx` is a
+stop for a reason of its own — passes its own context, and `cmd.Context` is a
 child of it:
 
 ```go
@@ -347,7 +365,7 @@ A long-running service adds `lifecycle`, and its runners get the context
 that `cli.Parse` handed over:
 
 ```go
-err = lifecycle.Run(cmd.Ctx, lifecycle.App{
+err = lifecycle.Run(cmd.Context, lifecycle.App{
     Logger: cmd.Logger,
     Runners: []lifecycle.Runner{
         {Name: "worker", Run: worker.Run, Stop: worker.Close},

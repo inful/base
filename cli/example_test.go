@@ -71,8 +71,9 @@ func Example() {
 		Name:        "mytool",
 		Description: "Do the thing.",
 		EnvPrefix:   "MYTOOL_",
-		Globals:     &c.Globals,
-		// The .env files of the working directory are not wanted here.
+		// The .env files of the working directory are not wanted here: a
+		// test must not read the directory it runs in. A tool of the
+		// family usually wants them.
 		EnvFiles: []string{},
 		Stdout:   &stdout,
 		Stderr:   &stderr,
@@ -84,7 +85,7 @@ func Example() {
 	}
 	defer cmd.Stop()
 
-	if err := cmd.Context.Run(&c, cmd.Logger); err != nil {
+	if err := cmd.Run(&c); err != nil {
 		cmd.Logger.Error("failed", logging.Error(err))
 		fmt.Println("exit:", cli.ExitCode(err))
 		return
@@ -104,8 +105,9 @@ func ExampleParse() {
 		Name:        "mytool",
 		Description: "Do the thing.",
 		EnvPrefix:   "MYTOOL_",
-		Globals:     &c.Globals,
-		// The .env files of the working directory are not wanted here.
+		// The .env files of the working directory are not wanted here: a
+		// test must not read the directory it runs in. A tool of the
+		// family usually wants them.
 		EnvFiles: []string{},
 		Stdout:   &stdout,
 		Stderr:   &stderr,
@@ -116,7 +118,7 @@ func ExampleParse() {
 	}
 	defer cmd.Stop()
 
-	if err := cmd.Context.Run(&c, cmd.Logger); err != nil {
+	if err := cmd.Run(&c); err != nil {
 		fmt.Println("error:", err)
 		return
 	}
@@ -136,7 +138,6 @@ func ExampleApp() {
 	_, err := cli.Parse([]string{"--version"}, &c, cli.App{
 		Name:     "mytool",
 		Version:  "v1.2.3",
-		Globals:  &c.Globals,
 		EnvFiles: []string{},
 		Stdout:   &stdout,
 		Stderr:   &stderr,
@@ -168,7 +169,6 @@ func ExampleApp_parent() {
 	cmd, err := cli.Parse([]string{"run"}, &c, cli.App{
 		Name:     "mytool",
 		Parent:   ctx,
-		Globals:  &c.Globals,
 		EnvFiles: []string{},
 		Stdout:   &stdout,
 		Stderr:   &stderr,
@@ -182,7 +182,7 @@ func ExampleApp_parent() {
 	// The application stops the process. The command sees it, because its
 	// context is a child of this one.
 	stop()
-	fmt.Println("the command's context is done:", cmd.Ctx.Err() != nil)
+	fmt.Println("the command's context is done:", cmd.Context.Err() != nil)
 	// Output:
 	// the command's context is done: true
 }
@@ -197,7 +197,6 @@ func Example_serve() {
 
 	cmd, err := cli.Parse([]string{"serve"}, &c, cli.App{
 		Name:     "mytool",
-		Globals:  &c.Globals,
 		EnvFiles: []string{},
 		Stdout:   &stdout,
 		Stderr:   &stderr,
@@ -214,7 +213,7 @@ func Example_serve() {
 		cmd.Stop()
 	}()
 
-	err = cmd.Context.Run(&c, cmd.Logger)
+	err = cmd.Run(&c)
 	fmt.Println("error:", err)
 	// Output:
 	// error: <nil>

@@ -70,7 +70,6 @@ func parse(t *testing.T, args []string, c *testCLI, stdout, stderr *strings.Buil
 		Name:        "testtool",
 		Description: "A tool that is only used by the tests.",
 		EnvPrefix:   "TESTTOOL_",
-		Globals:     &c.Globals,
 		Stdout:      stdout,
 		Stderr:      stderr,
 	})
@@ -445,7 +444,7 @@ func TestParseRunsTheSelectedCommand(t *testing.T) {
 	}
 	defer cmd.Stop()
 
-	if err := cmd.Context.Run(cli, cmd.Logger); err != nil {
+	if err := cmd.Run(cli); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 	if !cli.ran {
@@ -464,12 +463,12 @@ func TestParseCancelsTheContextOnInterrupt(t *testing.T) {
 	}
 	defer cmd.Stop()
 
-	if cmd.Ctx == nil {
+	if cmd.Context == nil {
 		t.Fatal("the command carries no context")
 	}
 	testutil.SendInterrupt(t)
 	select {
-	case <-cmd.Ctx.Done():
+	case <-cmd.Context.Done():
 	case <-time.After(time.Second):
 		t.Fatal("the context was not cancelled by SIGINT")
 	}
@@ -561,10 +560,9 @@ func TestAServeSubcommandCanSuperviseAServiceItself(t *testing.T) {
 
 	var stdout, stderr strings.Builder
 	cmd, err := Parse([]string{"serve"}, &c, App{
-		Name:    "testtool",
-		Globals: &c.Globals,
-		Stdout:  &stdout,
-		Stderr:  &stderr,
+		Name:   "testtool",
+		Stdout: &stdout,
+		Stderr: &stderr,
 	})
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
@@ -572,7 +570,7 @@ func TestAServeSubcommandCanSuperviseAServiceItself(t *testing.T) {
 	defer cmd.Stop()
 
 	done := make(chan error, 1)
-	go func() { done <- cmd.Context.Run(&c, cmd.Logger) }()
+	go func() { done <- cmd.Run(&c) }()
 
 	select {
 	case <-c.Serve.started:
@@ -613,11 +611,10 @@ func TestTheApplicationOwnsTheProcessContext(t *testing.T) {
 
 	var stdout, stderr strings.Builder
 	cmd, err := Parse([]string{"serve"}, &c, App{
-		Name:    "testtool",
-		Globals: &c.Globals,
-		Parent:  parent,
-		Stdout:  &stdout,
-		Stderr:  &stderr,
+		Name:   "testtool",
+		Parent: parent,
+		Stdout: &stdout,
+		Stderr: &stderr,
 	})
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
@@ -625,7 +622,7 @@ func TestTheApplicationOwnsTheProcessContext(t *testing.T) {
 	defer cmd.Stop()
 
 	done := make(chan error, 1)
-	go func() { done <- cmd.Context.Run(&c, cmd.Logger) }()
+	go func() { done <- cmd.Run(&c) }()
 
 	select {
 	case <-c.Serve.started:
@@ -661,11 +658,10 @@ func TestStopDoesNotTouchTheContextOfTheApplication(t *testing.T) {
 	var c testCLI
 	var stdout, stderr strings.Builder
 	cmd, err := Parse(nil, &c, App{
-		Name:    "testtool",
-		Globals: &c.Globals,
-		Parent:  parent,
-		Stdout:  &stdout,
-		Stderr:  &stderr,
+		Name:   "testtool",
+		Parent: parent,
+		Stdout: &stdout,
+		Stderr: &stderr,
 	})
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
@@ -675,15 +671,20 @@ func TestStopDoesNotTouchTheContextOfTheApplication(t *testing.T) {
 	if err := parent.Err(); err != nil {
 		t.Errorf("the context of the application was cancelled: %v", err)
 	}
-	if cmd.Ctx.Err() == nil {
+	if cmd.Context.Err() == nil {
 		t.Error("the context of the command is still alive")
 	}
 }
 
 // TestParseReportsAGlobalsThatIsMissing checks the one thing Parse cannot
-// do without: it needs the place to put the parsed logging options.
+// do without: the place to put the parsed logging options.
+//
+// The globals are found in the target, so a target that does not embed
+// them has nowhere to put them, and the parse says so.
 func TestParseReportsAGlobalsThatIsMissing(t *testing.T) {
-	var c testCLI
+	var c struct {
+		Config string `name:"config"`
+	}
 	var stdout, stderr strings.Builder
 	_, err := Parse(nil, &c, App{
 		Name:   "testtool",
@@ -696,7 +697,7 @@ func TestParseReportsAGlobalsThatIsMissing(t *testing.T) {
 	if got := ExitCode(err); got != ExitInternal {
 		t.Errorf("exit code = %d, want %d", got, ExitInternal)
 	}
-	if !strings.Contains(stderr.String(), "App.Globals is required") {
+	if !strings.Contains(stderr.String(), "embed cli.Globals in the root command struct") {
 		t.Errorf("stderr = %q, want it to say what is wrong", stderr.String())
 	}
 }
@@ -719,10 +720,9 @@ func TestParseReportsACommandLineItCannotBuild(t *testing.T) {
 
 	var stdout, stderr strings.Builder
 	_, err := Parse(nil, &c, App{
-		Name:    "testtool",
-		Globals: &c.Globals,
-		Stdout:  &stdout,
-		Stderr:  &stderr,
+		Name:   "testtool",
+		Stdout: &stdout,
+		Stderr: &stderr,
 	})
 	if err == nil {
 		t.Fatal("Parse accepted a command line with the globals twice")
@@ -735,42 +735,59 @@ func TestParseReportsACommandLineItCannotBuild(t *testing.T) {
 	}
 }
 
-// TestParseReportsGlobalsThatAreNotInTheCommandLineEvenWhenTheToolFilled
-// Them covers the case where the application hands Parse a Globals it
-// filled itself.
-//
-// kong does not write into that Globals, so the check has to notice that
-// on its own: otherwise the logging options of the user are ignored
-// without a word.
-func TestParseReportsGlobalsThatAreNotInTheCommandLineEvenWhenTheToolFilledThem(t *testing.T) {
-	type subCmd struct {
-		Globals
-	}
-	var c struct {
-		Run subCmd `cmd:"" default:"1"`
-	}
+// TestParseReportsAnEnvFileThatCannotBeParsed covers the branch where a
+// .env file is there but cannot be parsed.
+// crashCmd is a command that panics.
+type crashCmd struct{}
 
-	globals := &Globals{LogLevel: "debug"}
+func (p *crashCmd) Run(ctx context.Context, c *crashCLI, logger *slog.Logger) error {
+	panic("the command is broken")
+}
+
+// crashCLI is a tool with a command that panics.
+type crashCLI struct {
+	Globals
+	Crash crashCmd `cmd:"" default:"1"`
+}
+
+// TestTheCommandThatPanicsIsAFailureOfTheTool holds the promise of the
+// exit codes: a crash is a failure of the tool, and the code of the
+// family for a failure is 7.
+//
+// Go ends a process that panics with 2, and the family reads 2 as "the
+// configuration is missing or invalid", so an operator would go looking
+// at the configuration of a tool that crashed in its code.
+func TestTheCommandThatPanicsIsAFailureOfTheTool(t *testing.T) {
+	var c crashCLI
 	var stdout, stderr strings.Builder
-	_, err := Parse([]string{"run", "--log-level=debug"}, &c, App{
-		Name:    "testtool",
-		Globals: globals,
-		Stdout:  &stdout,
-		Stderr:  &stderr,
+	cmd, err := Parse(nil, &c, App{
+		Name:   "testtool",
+		Stdout: &stdout,
+		Stderr: &stderr,
 	})
+	if err != nil {
+		t.Fatalf("Parse: %v (stderr: %s)", err, stderr.String())
+	}
+	defer cmd.Stop()
+
+	err = cmd.Run(&c)
 	if err == nil {
-		t.Fatal("Parse accepted globals that are not in the command line")
+		t.Fatal("the panic of the command was not caught")
 	}
 	if got := ExitCode(err); got != ExitInternal {
 		t.Errorf("exit code = %d, want %d", got, ExitInternal)
 	}
-	if !strings.Contains(stderr.String(), "embed cli.Globals in the root command struct") {
-		t.Errorf("stderr = %q, want it to say what is wrong", stderr.String())
+	if !strings.Contains(stderr.String(), "the command panicked") {
+		t.Errorf("stderr = %q, want it to say the command panicked", stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "the command is broken") {
+		t.Errorf("stderr = %q, want it to have the panic", stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "stack=") {
+		t.Errorf("stderr = %q, want it to have the stack of the panic", stderr.String())
 	}
 }
 
-// TestParseReportsAnEnvFileThatCannotBeParsed covers the branch where a
-// .env file is there but cannot be parsed.
 func TestParseReportsAnEnvFileThatCannotBeParsed(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
@@ -781,10 +798,9 @@ func TestParseReportsAnEnvFileThatCannotBeParsed(t *testing.T) {
 	var c testCLI
 	var stdout, stderr strings.Builder
 	cmd, err := Parse(nil, &c, App{
-		Name:    "testtool",
-		Globals: &c.Globals,
-		Stdout:  &stdout,
-		Stderr:  &stderr,
+		Name:   "testtool",
+		Stdout: &stdout,
+		Stderr: &stderr,
 	})
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
@@ -809,10 +825,9 @@ func TestParseReportsAnEnvFileThatCannotBeRead(t *testing.T) {
 	var c testCLI
 	var stdout, stderr strings.Builder
 	cmd, err := Parse(nil, &c, App{
-		Name:    "testtool",
-		Globals: &c.Globals,
-		Stdout:  &stdout,
-		Stderr:  &stderr,
+		Name:   "testtool",
+		Stdout: &stdout,
+		Stderr: &stderr,
 	})
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
@@ -840,10 +855,9 @@ func TestParseDoesNotPrintTheContentOfABrokenEnvFile(t *testing.T) {
 	var c testCLI
 	var stdout, stderr strings.Builder
 	cmd, err := Parse(nil, &c, App{
-		Name:    "testtool",
-		Globals: &c.Globals,
-		Stdout:  &stdout,
-		Stderr:  &stderr,
+		Name:   "testtool",
+		Stdout: &stdout,
+		Stderr: &stderr,
 	})
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
@@ -878,7 +892,6 @@ func TestParseReadsAnEnvFileWithAByteOrderMark(t *testing.T) {
 	cmd, err := Parse(nil, &c, App{
 		Name:      "testtool",
 		EnvPrefix: "TESTTOOL_",
-		Globals:   &c.Globals,
 		Stdout:    &stdout,
 		Stderr:    &stderr,
 	})
@@ -909,10 +922,9 @@ func TestParseKeepsTheCodeOfTheTool(t *testing.T) {
 	var c validateCLI
 	var stdout, stderr strings.Builder
 	_, err := Parse(nil, &c, App{
-		Name:    "testtool",
-		Globals: &c.Globals,
-		Stdout:  &stdout,
-		Stderr:  &stderr,
+		Name:   "testtool",
+		Stdout: &stdout,
+		Stderr: &stderr,
 	})
 	if err == nil {
 		t.Fatal("Parse accepted a command line the tool refused")
@@ -932,9 +944,8 @@ func TestParseFallsBackToTheNameOfTheBinary(t *testing.T) {
 	var c testCLI
 	var stdout, stderr strings.Builder
 	_, err := Parse([]string{"--nope"}, &c, App{
-		Globals: &c.Globals,
-		Stdout:  &stdout,
-		Stderr:  &stderr,
+		Stdout: &stdout,
+		Stderr: &stderr,
 	})
 	if err == nil {
 		t.Fatal("Parse accepted an unknown flag")
@@ -956,9 +967,8 @@ func TestParseWithoutArguments(t *testing.T) {
 	var c testCLI
 	var stdout, stderr strings.Builder
 	cmd, err := Parse(nil, &c, App{
-		Globals: &c.Globals,
-		Stdout:  &stdout,
-		Stderr:  &stderr,
+		Stdout: &stdout,
+		Stderr: &stderr,
 	})
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
@@ -985,7 +995,6 @@ func TestParseWithAnEmptyEnvFileListLoadsNothing(t *testing.T) {
 	var stdout, stderr strings.Builder
 	cmd, err := Parse(nil, &c, App{
 		Name:     "testtool",
-		Globals:  &c.Globals,
 		EnvFiles: []string{},
 		Stdout:   &stdout,
 		Stderr:   &stderr,
@@ -1020,7 +1029,6 @@ func TestTheVersionLineHasNoStraySpaces(t *testing.T) {
 			_, err := Parse([]string{"--version"}, &cli, App{
 				Name:    c.app,
 				Version: c.version,
-				Globals: &cli.Globals,
 				Stdout:  &stdout,
 				Stderr:  &stderr,
 			})
@@ -1039,10 +1047,9 @@ func TestTheVersionLineHasNoStraySpaces(t *testing.T) {
 func TestParseReportsATargetThatIsNotACommandLine(t *testing.T) {
 	var stdout, stderr strings.Builder
 	_, err := Parse(nil, "not a command line", App{
-		Name:    "testtool",
-		Globals: &Globals{},
-		Stdout:  &stdout,
-		Stderr:  &stderr,
+		Name:   "testtool",
+		Stdout: &stdout,
+		Stderr: &stderr,
 	})
 	if err == nil {
 		t.Fatal("Parse accepted a target that is not a command line")
@@ -1057,8 +1064,7 @@ func TestParseReportsATargetThatIsNotACommandLine(t *testing.T) {
 func TestParseWritesToTheStandardStreamsWhenItIsGivenNone(t *testing.T) {
 	var c testCLI
 	cmd, err := Parse(nil, &c, App{
-		Name:    "testtool",
-		Globals: &c.Globals,
+		Name: "testtool",
 	})
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
@@ -1089,10 +1095,9 @@ func TestParseLetsAPanicOfTheApplicationThrough(t *testing.T) {
 	var c panicCLI
 	var stdout, stderr strings.Builder
 	_, _ = Parse(nil, &c, App{
-		Name:    "testtool",
-		Globals: &c.Globals,
-		Stdout:  &stdout,
-		Stderr:  &stderr,
+		Name:   "testtool",
+		Stdout: &stdout,
+		Stderr: &stderr,
 	})
 }
 
@@ -1167,13 +1172,11 @@ func TestParseReportsGlobalsThatAreNotInTheCommandLine(t *testing.T) {
 		Run    subCmd `cmd:"" default:"1"`
 	}
 
-	globals := &Globals{}
 	var stdout, stderr strings.Builder
 	_, err := Parse([]string{"run", "--log-level=debug"}, &c, App{
-		Name:    "testtool",
-		Globals: globals,
-		Stdout:  &stdout,
-		Stderr:  &stderr,
+		Name:   "testtool",
+		Stdout: &stdout,
+		Stderr: &stderr,
 	})
 	if err == nil {
 		t.Fatal("Parse accepted globals that are not in the command line")

@@ -49,8 +49,9 @@ func Example() {
 		Name:        "myworker",
 		Description: "Do the thing in the background.",
 		EnvPrefix:   "MYWORKER_",
-		Globals:     &c.Globals,
-		// The .env files of the working directory are not wanted here.
+		// The .env files of the working directory are not wanted here: a
+		// test must not read the directory it runs in. A tool of the
+		// family usually wants them.
 		EnvFiles: []string{},
 		Stdout:   &stdout,
 		Stderr:   &stderr,
@@ -69,7 +70,7 @@ func Example() {
 		_ = syscall.Kill(os.Getpid(), syscall.SIGINT)
 	}()
 
-	err = lifecycle.Run(cmd.Ctx, lifecycle.App{
+	err = lifecycle.Run(cmd.Context, lifecycle.App{
 		Logger: cmd.Logger,
 		Runners: []lifecycle.Runner{{
 			Name: "worker",
