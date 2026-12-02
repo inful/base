@@ -260,6 +260,10 @@ router.Use(server.Chain(logger))
 also there on their own: `server.Logging`, `server.Recover` and
 `server.RequestID`.
 
+The whole program — the command line, the logger, the server and the
+lifecycle — is in the examples of the package, so it cannot drift away
+from this page.
+
 ## Composing them
 
 Every tool parses its command line the same way:
