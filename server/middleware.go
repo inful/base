@@ -3,9 +3,12 @@
 package server
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
+	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"runtime/debug"
 	"strings"
@@ -178,4 +181,23 @@ func (w *responseWriter) Flush() {
 // abilities of the writer through the wrapper.
 func (w *responseWriter) Unwrap() http.ResponseWriter {
 	return w.ResponseWriter
+}
+
+// Hijack takes the connection over. A handler that speaks a protocol of
+// its own, a websocket for instance, needs the raw connection.
+func (w *responseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	hijacker, ok := w.ResponseWriter.(http.Hijacker)
+	if !ok {
+		return nil, nil, http.ErrNotSupported
+	}
+	return hijacker.Hijack()
+}
+
+// ReadFrom copies the file into the answer without a buffer in between:
+// the server sends the file itself.
+func (w *responseWriter) ReadFrom(r io.Reader) (int64, error) {
+	if readerFrom, ok := w.ResponseWriter.(io.ReaderFrom); ok {
+		return readerFrom.ReadFrom(r)
+	}
+	return io.Copy(w.ResponseWriter, r)
 }

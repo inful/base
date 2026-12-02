@@ -167,7 +167,18 @@ func (e *Error) Error() string {
 // Unwrap returns the cause of the error.
 func (e *Error) Unwrap() error { return e.Err }
 
+// ExitCode is the exit code of the error.
+//
+// It is the shape the lifecycle looks for: an error that carries a code
+// keeps it, even when it holds a cancellation. The code of the tool wins
+// over the cancellation, because the tool said what kind of problem it is.
+func (e *Error) ExitCode() int { return e.Code }
+
 // Errorf returns an error that makes the process exit with code.
+//
+// The error carries the code in the chain of causes, so the code is found
+// in the error the process ends with, even when that error holds a
+// cancellation: the code of the tool wins over the cancellation.
 func Errorf(code int, format string, args ...any) error {
 	return &Error{Code: code, Err: fmt.Errorf(format, args...)}
 }
@@ -224,6 +235,11 @@ var errGlobalsNotFound = errors.New("cli: the globals are not in the command lin
 // a coded error — keeps that code, and the help is not offered for a
 // problem the help cannot fix.
 //
+// A value in the environment of the logging options that is not a level or
+// a format the logger knows is a fault in the configuration of the tool,
+// not in the command line of the user: it is reported on stderr with the
+// ExitConfig code, and the help is not offered for it either.
+//
 // A command line that the tool itself got wrong — no globals, or a struct
 // kong cannot build — is reported on stderr as well, and returned with the
 // ExitInternal code.
@@ -273,7 +289,14 @@ func Parse(args []string, target any, app App) (*Command, error) {
 	// case of the value nor the spaces around it matter. kong refuses
 	// all three, so the variables are put in the shape it accepts before
 	// the parse.
-	normaliseEnv(app.EnvPrefix)
+	if err := normaliseEnv(app.EnvPrefix); err != nil {
+		// The fault is in the configuration of the tool, not in the
+		// command line of the user: the exit code is the one of a broken
+		// configuration, and the help is not offered for a problem the
+		// help cannot fix.
+		_, _ = fmt.Fprintf(stderr, "%s: %v\n", app.Name, err)
+		return nil, &Error{Code: ExitConfig, Err: err}
+	}
 
 	ctx, stop := processContext(app.Parent)
 
@@ -482,30 +505,49 @@ func loadEnv(name string, files []string, stderr io.Writer) {
 }
 
 // normaliseEnv puts the environment variables of the logging options in
-// the shape the command line accepts.
+// the shape the command line accepts, and checks them.
 //
 // The environment is read the way the logger reads it: an empty value is
 // not a wrong value, it means the default, and neither the case of the
 // value nor the spaces around it matter. kong refuses all three, so the
 // variables are put in the shape it accepts before the parse.
 //
+// A value that is not a level or a format the logger knows is a fault in
+// the configuration of the tool, not in the command line of the user.
+//
 // This touches the environment of the process, like the .env files do.
-func normaliseEnv(prefix string) {
-	for _, name := range []string{prefix + logLevelEnv, prefix + logFormatEnv} {
-		value, ok := os.LookupEnv(name)
+func normaliseEnv(prefix string) error {
+	for _, v := range []struct {
+		name  string
+		check func(string) (string, error)
+	}{
+		{prefix + logLevelEnv, func(s string) (string, error) {
+			level, err := logging.ParseLevel(s)
+			return string(level), err
+		}},
+		{prefix + logFormatEnv, func(s string) (string, error) {
+			format, err := logging.ParseFormat(s)
+			return string(format), err
+		}},
+	} {
+		value, ok := os.LookupEnv(v.name)
 		if !ok {
 			continue
 		}
 		// A value that holds only spaces is the same thing as an empty
 		// one: the default. kong refuses a variable that exists with an
 		// empty value, so the variable is taken out of the way.
-		norm := strings.ToLower(strings.TrimSpace(value))
-		if norm == "" {
-			_ = os.Unsetenv(name)
+		if strings.TrimSpace(value) == "" {
+			_ = os.Unsetenv(v.name)
 			continue
 		}
+		norm, err := v.check(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", v.name, err)
+		}
 		if norm != value {
-			_ = os.Setenv(name, norm)
+			_ = os.Setenv(v.name, norm)
 		}
 	}
+	return nil
 }

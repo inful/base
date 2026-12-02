@@ -27,6 +27,7 @@ every tool.
 | The HTTP server | `base/server`, a runner of the lifecycle | Three projects had three HTTP stacks: three copies of the timeouts, three copies of the graceful shutdown and three copies of the same middleware. The server takes the handler, leaves the router to the project, and is a `lifecycle.Runner`: `Run` serves the requests until the context is done, `Stop` shuts the server down. |
 | An unknown log format or level | An **error**, not a silent fallback | A typo in `LOG_FORMAT` must not quietly change the shape of a running service's output. An empty value is not a wrong value: it means `text` and `info`, and neither the case of the value nor the spaces around it matter. |
 | The exit codes | The table `mreview` and `repo-mr-file` already agreed on | Two projects in the family had already converged on the same numbers. `base` keeps them and adds `1 = usage`. |
+| The code of a failure | It wins over a cancellation | The exit code of a cancellation is the exit code of a clean stop, so a failure that holds a cancellation must not look like a clean stop. The code of the tool is kept: the tool said what kind of problem it is, and that is the code the process exits with. |
 | The logging options | `cli.Globals` is embedded in the root command struct | kong fills the globals in the struct it parses. A copy in a subcommand is filled instead of the one the logger is built from, and the options are ignored without a word. `Parse` notices that and says so. |
 | The environment variables | The same flag names everywhere, `<APP>_`-prefixed variable names | The flag names are the same, so the help is the same. The variables carry the prefix, so two tools in the same environment do not fight over `LOG_LEVEL`. |
 | The `.env` files | Loaded by default, `.env.local` then `.env` | The process environment always wins, so an exported variable is never overwritten. A tool that must not read its working directory sets an empty list. The content of a file is never written out: the error of the parser holds it, and the file holds the secrets of the tool. |
@@ -97,6 +98,10 @@ Every one of these is a decision, not an oversight.
   with the same `-X` path, so a release pipeline needs no per-tool
   override. A tool that computes its version at run time puts it in
   `cli.App.Version`.
+- The ID of a request that comes in with the request is kept, when it is
+  short and printable. A client can choose the ID that ties the log lines
+  of two requests together, so the ID is a fact about what the client
+  said, not only about the request.
 - The address of a server is bound when the server is created, so a port
   that is taken is found out before the application starts. A server that
   is never run must be stopped, or the address stays taken.

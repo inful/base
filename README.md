@@ -42,6 +42,9 @@ Env      $<APP>_LOG_LEVEL      same values as --log-level, in any case
          An empty value in one of the two logging ones is not a wrong
          value: it means the default, the way the logger reads it. The
          spaces around a value are ignored too.
+         A value that is not one of them is a broken configuration, not a
+         broken command line: the process exits with 2 and the help is not
+         offered.
 
 Order    flag > environment > .env.local > .env > default
 
@@ -235,6 +238,10 @@ requests in flight.
 The address is bound when the server is created, so a port that is already
 taken is found out before the application starts, and the caller knows the
 port even when it asked for port zero.
+
+The handler is required: a server without one would serve the mux of the
+process, and the routes another package registered would be answered
+here. The server runs once: the listener is closed when it stops.
 
 The timeouts are the defaults of the server: 15 seconds for the request,
 5 seconds for the headers, 120 seconds for a connection that stays idle.
