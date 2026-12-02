@@ -1,0 +1,115 @@
+# yaml-language-server: $schema=https://goreleaser.com/static/schema.json
+#
+# GoReleaser configuration for github.com/inful/base.
+#
+# base is a Go library: it has no `main` package and ships no binaries.
+# GoReleaser is used for the parts that still make sense for a library:
+#   1. A source archive of the tag, so the release can be read or vendored
+#      without a git clone.
+#   2. A changelog built from the conventional commits.
+#   3. The GitHub release itself, with a tag that `go get` can pin.
+#
+# Docs: https://goreleaser.com/customization/
+#
+version: 2
+
+project_name: base
+
+before:
+  hooks:
+    # The same gates the CI runs, so a broken commit cannot be tagged
+    # into a release. `go mod tidy` fails when the module is broken,
+    # `go vet` and the race-enabled test suite are the tests of the
+    # library itself.
+    - go mod tidy
+    - go vet ./...
+    - go test -race -count=1 ./...
+
+# No binaries: a library has no `main` package. Without this block
+# GoReleaser tries to compile a binary from the root and fails.
+builds:
+  - id: base
+    skip: true
+
+# The source archive of the tag. Consumers normally use `go get`, but the
+# archive is what the release page hands out, and it is what the checksum
+# file is about.
+#
+# No `files` list: `git archive` already holds everything that is
+# committed to the tag. A list here would only duplicate entries.
+source:
+  enabled: true
+  name_template: "{{ .ProjectName }}-{{ .Version }}"
+  format: tar.gz
+  prefix_template: "{{ .ProjectName }}-{{ .Version }}/"
+
+checksum:
+  name_template: "{{ .ProjectName }}_{{ .Version }}_SHA256SUMS"
+  algorithm: sha256
+
+snapshot:
+  # `goreleaser release --snapshot` names the archive after the version
+  # with a -next suffix, so a dry run never looks like a release.
+  version_template: "{{ .Version }}-next"
+
+changelog:
+  # The commits between the last tag and this one. The history is short
+  # and the types are the conventional ones, so the groups are the
+  # conventional ones too.
+  use: git
+  sort: asc
+  filters:
+    exclude:
+      - "^Merge "
+      - "^Revert "
+      - "^test:"
+      - "^chore:"
+      - "^ci:"
+      - "^docs:"
+  groups:
+    - title: Breaking changes
+      regexp: '^(\w+)(?:\([\w\.\-]+\))?!:'
+      order: 0
+    - title: Features
+      regexp: '^feat(?:\([\w\.\-]+\))?:'
+      order: 1
+    - title: Bug fixes
+      regexp: '^fix(?:\([\w\.\-]+\))?:'
+      order: 2
+    - title: Maintenance
+      regexp: '^(build|chore|ci|docs|style|refactor|perf|test)(?:\([\w\.\-]+\))?:'
+      order: 3
+
+release:
+  github:
+    owner: inful
+    name: base
+  # A draft, so the notes are read before they are published.
+  draft: true
+  # v0.x.y and v0.0.0-rcN are marked as prereleases.
+  prerelease: auto
+  header: |
+    ## base {{ .Version }}
+
+    The shared base for the Go tools in this family: the logger, the
+    process lifecycle and the command-line surface.
+
+    There is no binary in this release: `base` is a library. The archive
+    is the source of the tag.
+
+    ```sh
+    go get github.com/inful/base@v{{ .Version }}
+    ```
+
+    The packages and the standard every tool in the family follows are in
+    the [README](https://github.com/inful/base#readme).
+  footer: |
+    ## Verifying
+
+    The source archive is checksummed; the SHA256SUMS file is attached to
+    this release.
+
+    ## Issues
+
+    Found a bug? Open an issue at
+    <https://github.com/inful/base/issues>.

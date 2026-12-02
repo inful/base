@@ -1,0 +1,53 @@
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
+name: release
+
+# Tag only. A push to a branch is checked by ci.yml; this workflow cuts
+# the release.
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+
+# `contents: write` is what lets GoReleaser create the GitHub release.
+# The default token is enough: the release is a draft in this repository.
+permissions:
+  contents: write
+
+# One release at a time per tag. `cancel-in-progress` stays false: a
+# release that is half built is worse than a release that waits.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  goreleaser:
+    name: goreleaser
+    runs-on: ubuntu-latest
+    steps:
+      # The actions are pinned to a commit SHA, so a moved tag cannot
+      # change what runs here. The version goes in the comment.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # Full history, so GoReleaser can tell the commits between the
+          # last tag and this one.
+          fetch-depth: 0
+          # The tag, not the branch head: the release must hold the
+          # commit that was tagged.
+          ref: ${{ github.ref }}
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          # The version the module asks for, so the two cannot drift
+          # apart.
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run GoReleaser
+        uses: goreleaser/goreleaser-action@e435ccd777264be153ace6237001ef4d979d3a7a # v6
+        with:
+          # The version the config is checked against locally
+          # (`goreleaser check` and `goreleaser release --snapshot`).
+          version: v2.20.3
+          args: release --clean
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

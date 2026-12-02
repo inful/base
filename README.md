@@ -315,3 +315,32 @@ crash an HTTP server — a header race in `net/http` and a race in the
 HPACK encoder — and the tools in this family are HTTP servers. The
 module asks for the same version, so the tools that build on it get it
 too.
+
+## Releasing
+
+`base` is a library, so a release is a tag: there is no binary to build.
+The tag becomes a GitHub release with a changelog and a source archive.
+
+The commits follow [Conventional Commits][cc], so the changelog groups
+them by type. The version follows the commit types since the last tag: a
+`feat` is a minor bump, a `fix` is a patch bump, and a `feat!` or a
+`BREAKING CHANGE:` footer is a major bump.
+
+```bash
+# Tag the version the commits ask for, then:
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+Pushing the tag triggers `.github/workflows/release.yml`, which runs
+[GoReleaser][gr] and produces a **draft** release. Read the notes, then
+publish it from the GitHub UI.
+
+To check the setup without publishing anything:
+
+```bash
+goreleaser release --snapshot --clean
+```
+
+[cc]: https://www.conventionalcommits.org/
+[gr]: https://goreleaser.com/

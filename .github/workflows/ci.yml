@@ -76,3 +76,13 @@ jobs:
           # same one in its mise.toml. The linter runs govet as well, so
           # there is no separate go vet step.
           version: v2.14.0
+
+      - name: Check the GoReleaser config
+        # The release config is only used at tag time, so nothing else in
+        # this file would notice that it went wrong. This checks it on
+        # every push instead.
+        uses: goreleaser/goreleaser-action@e435ccd777264be153ace6237001ef4d979d3a7a # v6
+        with:
+          # The same version the release workflow runs.
+          version: v2.20.3
+          args: check
