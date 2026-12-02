@@ -6,7 +6,8 @@
 # would change what runs here without a pull request.
 #
 # Bump the @ref below in lockstep with the `ref:` pin in this repo's
-# lefthook.yml. They should always match.
+# lefthook.yml. They should always match, and scripts/check-pins.sh is
+# what holds them together: the CI fails when they do not.
 
 name: lefthook validate
 

@@ -182,7 +182,6 @@ func TestTheOptionsSetTheTimeouts(t *testing.T) {
 		ReadHeaderTimeout: 2 * time.Second,
 		WriteTimeout:      3 * time.Second,
 		IdleTimeout:       4 * time.Second,
-		ShutdownTimeout:   5 * time.Second,
 	})
 	if err != nil {
 		t.Fatalf("could not create the server: %v", err)
@@ -200,9 +199,6 @@ func TestTheOptionsSetTheTimeouts(t *testing.T) {
 	}
 	if srv.server.IdleTimeout != 4*time.Second {
 		t.Errorf("the idle timeout is %v, want %v", srv.server.IdleTimeout, 4*time.Second)
-	}
-	if srv.shutdown != 5*time.Second {
-		t.Errorf("the shutdown timeout is %v, want %v", srv.shutdown, 5*time.Second)
 	}
 }
 
@@ -274,7 +270,14 @@ func TestStopReportsTheErrorOfACutOffShutdown(t *testing.T) {
 	}
 }
 
-func TestTheServerSaysWhenItDoesNotShutDownCleanly(t *testing.T) {
+// TestTheDrainHasTheDeadlineOfTheCaller covers the one deadline of the
+// drain: the caller gives it, and the caller reports the failure.
+//
+// The server used to have a deadline of its own, and it was shorter than
+// the one the lifecycle gives: the server said that the requests in
+// flight did not finish in time while the drain went on and the process
+// exited with zero.
+func TestTheDrainHasTheDeadlineOfTheCaller(t *testing.T) {
 	inFlight := make(chan struct{})
 	release := make(chan struct{})
 	logger, buf := testLogger()
@@ -282,11 +285,10 @@ func TestTheServerSaysWhenItDoesNotShutDownCleanly(t *testing.T) {
 	srv, err := New(logger, "127.0.0.1:0", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		close(inFlight)
 		<-release
-	}), Options{ShutdownTimeout: 10 * time.Millisecond})
+	}), Options{})
 	if err != nil {
 		t.Fatalf("could not create the server: %v", err)
 	}
-	t.Cleanup(func() { close(release) })
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -305,65 +307,24 @@ func TestTheServerSaysWhenItDoesNotShutDownCleanly(t *testing.T) {
 		t.Fatal("the request never reached the handler")
 	}
 
+	// The context is done: the server stops taking requests and drains
+	// the ones in flight.
 	cancel()
 
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if strings.Contains(buf.String(), "did not finish in time") {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
+	// The request in flight is done, so the drain finishes.
+	close(release)
+
+	// The caller gives the drain its deadline, and the drain is done
+	// before it runs out.
+	stopCtx, stop := context.WithTimeout(context.Background(), 5*time.Second)
+	defer stop()
+
+	if err := srv.Stop(stopCtx); err != nil {
+		t.Fatalf("the stop: %v", err)
 	}
-	t.Errorf("the server did not say that the requests did not finish in time: %q", buf.String())
-}
-
-// TestTheServerSaysTheDrainIsNotAFailureOfTheProcess holds the promise of
-// the warning of the drain: the requests in flight did not finish, but the
-// shutdown itself is not a failure of the process.
-func TestTheServerSaysTheDrainIsNotAFailureOfTheProcess(t *testing.T) {
-	inFlight := make(chan struct{})
-	release := make(chan struct{})
-	logger, buf := testLogger()
-
-	srv, err := New(logger, "127.0.0.1:0", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		close(inFlight)
-		<-release
-	}), Options{ShutdownTimeout: 10 * time.Millisecond})
-	if err != nil {
-		t.Fatalf("could not create the server: %v", err)
+	if got := buf.String(); got != "" {
+		t.Errorf("the server said something about the drain: %q", got)
 	}
-	t.Cleanup(func() { close(release) })
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	go func() { _ = srv.Run(ctx) }()
-	go func() {
-		resp, err := http.Get("http://" + srv.Addr() + "/")
-		if err == nil {
-			_ = resp.Body.Close()
-		}
-	}()
-
-	select {
-	case <-inFlight:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the request never reached the handler")
-	}
-
-	cancel()
-
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if strings.Contains(buf.String(), "did not finish in time") {
-			if strings.Contains(buf.String(), "level=ERROR") {
-				t.Errorf("the drain is written as an error of the process: %q", buf.String())
-			}
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Errorf("the server did not say that the requests did not finish in time: %q", buf.String())
 }
 
 // TestANegativeTimeoutIsTheDefault covers the rule of the timeouts: a
@@ -377,7 +338,6 @@ func TestANegativeTimeoutIsTheDefault(t *testing.T) {
 		ReadTimeout:       -time.Second,
 		ReadHeaderTimeout: -time.Second,
 		IdleTimeout:       -time.Second,
-		ShutdownTimeout:   -time.Second,
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -392,9 +352,6 @@ func TestANegativeTimeoutIsTheDefault(t *testing.T) {
 	}
 	if srv.server.IdleTimeout != defaultIdleTimeout {
 		t.Errorf("the idle timeout is %v, want %v", srv.server.IdleTimeout, defaultIdleTimeout)
-	}
-	if srv.shutdown != defaultShutdownTimeout {
-		t.Errorf("the shutdown timeout is %v, want %v", srv.shutdown, defaultShutdownTimeout)
 	}
 }
 

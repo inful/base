@@ -29,12 +29,13 @@ every tool.
 | The exit codes | The table `mreview` and `repo-mr-file` already agreed on | Two projects in the family had already converged on the same numbers. `base` keeps them and adds `1 = usage`. |
 | The code of a failure | It wins over a cancellation | The exit code of a cancellation is the exit code of a clean stop, so a failure that holds a cancellation must not look like a clean stop. The code of the tool is kept: the tool said what kind of problem it is, and that is the code the process exits with. |
 | The logging options | `cli.Globals` is embedded in the root command struct | kong fills the globals in the struct it parses. A copy in a subcommand is filled instead of the one the logger is built from, and the options are ignored without a word. `Parse` notices that and says so. |
-| The environment variables | The same flag names everywhere, `<APP>_`-prefixed variable names | The flag names are the same, so the help is the same. The variables carry the prefix, so two tools in the same environment do not fight over `LOG_LEVEL`. |
+| The environment variables | The same flag names everywhere, `<APP>_`-prefixed variable names | The flag names are the same, so the help is the same. The variables carry the prefix, so two tools in the same environment do not fight over `LOG_LEVEL`. The library reads them and does not write them: the value it uses is put in the shape the logger reads on the globals, and the variable of the process is left as it is. |
 | The `.env` files | Loaded by default, `.env.local` then `.env` | The process environment always wins, so an exported variable is never overwritten. A tool that must not read its working directory sets an empty list. The content of a file is never written out: the error of the parser holds it, and the file holds the secrets of the tool. |
 | The signal handling | `lifecycle.SignalContext` and `cli` both offer it | One function that says "SIGINT and SIGTERM stop the process", so no tool can get it wrong. |
 | The process context | The application owns it (`cli.App.Parent`) | A tool embedded in another program, or a tool that handles a signal itself, needs to hand the context over. The default is the standard of the family. |
 | A goroutine that ignores its context | It is stopped by closing what it is blocked on | A goroutine cannot be killed. The `Stop` function of a runner closes the listener, the channel or the select that the runner is blocked on, and that is what ends it. |
 | A runner that fails with a cancellation | It is a failure, unless the process is stopping | A cancellation that arrives while the process is running is the runner's own failure: it is reported and it stops the other runners. |
+| The drain of a server | One deadline: the one the `Stop` function is given | The server had a deadline of its own, and it was shorter than the one the lifecycle gives: the server said that the requests in flight did not finish in time while the drain went on and the process exited with zero. The log and the exit code have to say the same thing. |
 
 ## The two-phase shutdown
 
@@ -114,6 +115,10 @@ Every one of these is a decision, not an oversight.
 - The request that is in flight when the context of a server is done is
   cancelled with it. A handler that has to finish its work anyway has to
   ignore the cancellation of its own context.
+- The drain of a server has no deadline of its own: the goroutine that
+  drains waits for the requests in flight as long as they last. The
+  caller decides when to give up, and it is the one that reports the
+  failure.
 - `lifecycle.Run` needs a context that can be cancelled. Nothing happens
   until it is done: a context that is never cancelled never asks the
   runners to stop.

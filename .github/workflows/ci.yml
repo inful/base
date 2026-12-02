@@ -40,6 +40,12 @@ jobs:
         # The same script the release runs, so the rule is in one place.
         run: ./scripts/check-licence.sh
 
+      - name: Check the pins of the shared hooks
+        # The two pins of the shared hooks have to be the same version:
+        # dependabot moves the one of the workflow and knows nothing
+        # about a git remote, so nothing else would notice.
+        run: ./scripts/check-pins.sh
+
       - name: Run tests
         # The race detector runs every test as well, so this one step is
         # the whole gate.
@@ -67,7 +73,11 @@ jobs:
           # The version the family develops with: docbuilder pins the
           # same one in its mise.toml. The linter runs govet as well, so
           # there is no separate go vet step.
-          version: v2.14.0
+          #
+          # The version is in a file of its own, so the release workflow
+          # and this one cannot drift apart: the tool version was
+          # written in both of them, and nothing held them together.
+          version-file: .golangci-lint-version
 
       - name: Check the GoReleaser config
         # The release config is only used at tag time, so nothing else in

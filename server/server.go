@@ -21,8 +21,6 @@ import (
 	"reflect"
 	"sync/atomic"
 	"time"
-
-	"github.com/inful/base/logging"
 )
 
 // The defaults of the server. A timeout of zero means no timeout, so the
@@ -40,10 +38,6 @@ const (
 	// defaultIdleTimeout is how long a connection may stay open between
 	// two requests.
 	defaultIdleTimeout = 120 * time.Second
-
-	// defaultShutdownTimeout is how long the server gets to drain the
-	// requests in flight when the context is done.
-	defaultShutdownTimeout = 10 * time.Second
 )
 
 // Options are the settings of a Server. The zero value is a server with
@@ -66,10 +60,6 @@ type Options struct {
 	// IdleTimeout is how long a connection may stay open between two
 	// requests. The default is 120 seconds.
 	IdleTimeout time.Duration
-
-	// ShutdownTimeout is how long the server gets to drain the requests
-	// in flight when the context is done. The default is 10 seconds.
-	ShutdownTimeout time.Duration
 }
 
 // Server is an HTTP server that fits the lifecycle contract.
@@ -84,7 +74,6 @@ type Server struct {
 	logger   *slog.Logger
 	server   *http.Server
 	listener net.Listener
-	shutdown time.Duration
 	done     chan struct{}
 	used     atomic.Bool
 }
@@ -119,7 +108,6 @@ func New(logger *slog.Logger, addr string, handler http.Handler, opts Options) (
 	return &Server{
 		logger:   logger,
 		listener: listener,
-		shutdown: firstPositive(opts.ShutdownTimeout, defaultShutdownTimeout),
 		done:     make(chan struct{}),
 		server: &http.Server{
 			Addr:              listener.Addr().String(),
@@ -147,6 +135,11 @@ func (s *Server) Addr() string {
 // The requests are children of the context, so a request in flight when
 // the context is done sees the cancellation.
 //
+// When the context is done, the server stops taking new connections and
+// drains the requests in flight. The drain has no deadline of its own:
+// the one deadline is the one the Stop function is given, and the Stop
+// function is the one that reports the failure.
+//
 // Run is called once, by the lifecycle. A server that has run cannot run
 // again: the listener is closed when it stops.
 func (s *Server) Run(ctx context.Context) error {
@@ -162,16 +155,20 @@ func (s *Server) Run(ctx context.Context) error {
 			// The context is done, so the shutdown needs a new one: it
 			// has to be allowed to finish, and it must not inherit the
 			// cancellation.
-			shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.shutdown)
-			defer cancel()
-			if err := s.server.Shutdown(shutdownCtx); err != nil {
-				// The requests in flight did not finish in time. The
-				// lifecycle stops the server the hard way then, and
-				// that is what the exit code is about.
-				s.logger.Warn("the requests in flight did not finish in time",
-					logging.Error(err),
-					slog.String("address", s.Addr()))
-			}
+			//
+			// The drain has no deadline of its own: the one deadline
+			// is the one the Stop function is given, and the Stop
+			// function is the one that reports the failure. The server
+			// used to have a deadline of its own, and it was shorter
+			// than the one the lifecycle gives: it said that the drain
+			// had failed while the drain went on and the process
+			// exited with zero.
+			//
+			// The error of the shutdown is the error of Run: the
+			// listener can only fail to close when it was closed from
+			// the outside, and Run reports that.
+			s.logger.Debug("the server stopped taking requests")
+			_ = s.server.Shutdown(context.WithoutCancel(ctx))
 		case <-s.done:
 		}
 	}()
@@ -186,8 +183,12 @@ func (s *Server) Run(ctx context.Context) error {
 // finish.
 //
 // It is a lifecycle.Runner.Stop: it releases what the server holds and
-// unblocks Run. The context is the deadline of the shutdown: when it is
-// done, the requests in flight are cut off and the error says so.
+// unblocks Run. The context is the deadline of the drain: when it is
+// done, the drain did not finish and the error says so.
+//
+// The drain has this one deadline, the one the caller gives. The server
+// has no deadline of its own, so the drain cannot fail before the
+// deadline of the caller.
 //
 // Stop is safe to call more than once, and safe to call while Run is
 // executing.
