@@ -62,8 +62,14 @@ func SignalContext(parent context.Context) (context.Context, context.CancelFunc)
 			cancel()
 		case <-ctx.Done():
 		}
-		// The handler is released: the next signal ends the process.
-		signal.Reset(os.Interrupt, syscall.SIGTERM)
+		// The handler of this context is released, so the next signal
+		// has its default effect and ends the process.
+		//
+		// Only this handler is released: signal.Reset would take the
+		// handlers of every other context of the process with it, and
+		// the signal would reach a context that is already done instead
+		// of the one that is running.
+		signal.Stop(signals)
 	}()
 
 	return ctx, func() {
