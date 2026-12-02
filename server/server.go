@@ -18,6 +18,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"reflect"
 	"sync/atomic"
 	"time"
 
@@ -101,7 +102,7 @@ func New(logger *slog.Logger, addr string, handler http.Handler, opts Options) (
 	if logger == nil {
 		logger = slog.Default()
 	}
-	if handler == nil {
+	if handler == nil || nilHandler(handler) {
 		// A server without a handler serves the mux of the process: the
 		// routes another package registered are answered here.
 		return nil, errors.New("server: the handler is required")
@@ -118,15 +119,15 @@ func New(logger *slog.Logger, addr string, handler http.Handler, opts Options) (
 	return &Server{
 		logger:   logger,
 		listener: listener,
-		shutdown: firstNonZero(opts.ShutdownTimeout, defaultShutdownTimeout),
+		shutdown: firstPositive(opts.ShutdownTimeout, defaultShutdownTimeout),
 		done:     make(chan struct{}),
 		server: &http.Server{
 			Addr:              listener.Addr().String(),
 			Handler:           handler,
-			ReadTimeout:       firstNonZero(opts.ReadTimeout, defaultReadTimeout),
-			ReadHeaderTimeout: firstNonZero(opts.ReadHeaderTimeout, defaultReadHeaderTimeout),
+			ReadTimeout:       firstPositive(opts.ReadTimeout, defaultReadTimeout),
+			ReadHeaderTimeout: firstPositive(opts.ReadHeaderTimeout, defaultReadHeaderTimeout),
 			WriteTimeout:      opts.WriteTimeout,
-			IdleTimeout:       firstNonZero(opts.IdleTimeout, defaultIdleTimeout),
+			IdleTimeout:       firstPositive(opts.IdleTimeout, defaultIdleTimeout),
 		},
 	}, nil
 }
@@ -197,9 +198,29 @@ func (s *Server) Stop(ctx context.Context) error {
 	return nil
 }
 
-// firstNonZero returns the first value that is not zero, or the second one.
-func firstNonZero(first, second time.Duration) time.Duration {
-	if first != 0 {
+// nilHandler reports whether the handler is nothing at all.
+//
+// An interface that holds a nil pointer is not a nil interface: a
+// server with a nil mux in it would answer every request with a panic,
+// so the check has to look inside the interface.
+func nilHandler(handler http.Handler) bool {
+	v := reflect.ValueOf(handler)
+	switch v.Kind() {
+	case reflect.Pointer, reflect.Func, reflect.Interface, reflect.Map, reflect.Slice:
+		return v.IsNil()
+	default:
+		return false
+	}
+}
+
+// firstPositive returns the first value that is positive, or the second
+// one.
+//
+// A value that is not positive is the default: net/http turns a
+// negative timeout off, and a timeout that is off is a hole a slow
+// client walks into.
+func firstPositive(first, second time.Duration) time.Duration {
+	if first > 0 {
 		return first
 	}
 	return second

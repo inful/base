@@ -366,10 +366,56 @@ func TestTheServerSaysTheDrainIsNotAFailureOfTheProcess(t *testing.T) {
 	t.Errorf("the server did not say that the requests did not finish in time: %q", buf.String())
 }
 
+// TestANegativeTimeoutIsTheDefault covers the rule of the timeouts: a
+// value that is not positive is the default.
+//
+// net/http only sets a deadline when the timeout is positive, so a
+// negative one turns the timeout off: the defence against a connection
+// that opens and says nothing at all would be gone, without a word.
+func TestANegativeTimeoutIsTheDefault(t *testing.T) {
+	srv, err := New(nil, "127.0.0.1:0", http.NotFoundHandler(), Options{
+		ReadTimeout:       -time.Second,
+		ReadHeaderTimeout: -time.Second,
+		IdleTimeout:       -time.Second,
+		ShutdownTimeout:   -time.Second,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { _ = srv.Stop(context.Background()) })
+
+	if srv.server.ReadTimeout != defaultReadTimeout {
+		t.Errorf("the read timeout is %v, want %v", srv.server.ReadTimeout, defaultReadTimeout)
+	}
+	if srv.server.ReadHeaderTimeout != defaultReadHeaderTimeout {
+		t.Errorf("the header timeout is %v, want %v", srv.server.ReadHeaderTimeout, defaultReadHeaderTimeout)
+	}
+	if srv.server.IdleTimeout != defaultIdleTimeout {
+		t.Errorf("the idle timeout is %v, want %v", srv.server.IdleTimeout, defaultIdleTimeout)
+	}
+	if srv.shutdown != defaultShutdownTimeout {
+		t.Errorf("the shutdown timeout is %v, want %v", srv.shutdown, defaultShutdownTimeout)
+	}
+}
+
 func TestNewRefusesAHandlerThatIsNotThere(t *testing.T) {
 	_, err := New(nil, "127.0.0.1:0", nil, Options{})
 	if err == nil {
 		t.Fatal("the server took a handler that is not there")
+	}
+}
+
+// TestNewRefusesAHandlerThatIsATypedNil covers the same mistake with a
+// nil pointer in the handler: an interface that holds a nil pointer is
+// not a nil interface, and the check has to look inside it.
+func TestNewRefusesAHandlerThatIsATypedNil(t *testing.T) {
+	var mux *http.ServeMux
+	_, err := New(nil, "127.0.0.1:0", mux, Options{})
+	if err == nil {
+		t.Fatal("the server took a handler that is a nil pointer")
+	}
+	if !strings.Contains(err.Error(), "the handler is required") {
+		t.Errorf("the error %q does not say what is wrong", err)
 	}
 }
 

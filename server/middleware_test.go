@@ -55,6 +55,24 @@ func TestLoggingLogsTheRequest(t *testing.T) {
 	}
 }
 
+// TestLoggingWritesNothingAboveTheInfoLevel covers the access log at a
+// level that throws the line away: the arguments of the line are built
+// only when the line is written.
+func TestLoggingWritesNothingAboveTheInfoLevel(t *testing.T) {
+	buf := &safeBuffer{}
+	logger := slog.New(slog.NewTextHandler(buf, &slog.HandlerOptions{Level: slog.LevelWarn}))
+
+	handler := Logging(logger)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusTeapot)
+	}))
+
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/things", nil))
+
+	if line := buf.String(); line != "" {
+		t.Errorf("the log line %q was written at a level that throws it away", line)
+	}
+}
+
 func TestLoggingLogsTheStatusOfTheAnswer(t *testing.T) {
 	logger, buf := testLogger()
 

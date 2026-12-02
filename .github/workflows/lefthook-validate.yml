@@ -1,6 +1,10 @@
 # .github/workflows/lefthook-validate.yml — invokes the reusable
 # consumer-validate workflow from github.com/inful/lefthooks.
 #
+# The workflow is pinned by the commit of the v0.5.0 tag, like every
+# other action in this repository: a tag can be moved, and a moved tag
+# would change what runs here without a pull request.
+#
 # Bump the @ref below in lockstep with the `ref:` pin in this repo's
 # lefthook.yml. They should always match.
 
@@ -12,6 +16,6 @@ on:
 
 jobs:
   validate:
-    uses: inful/lefthooks/.github/workflows/consumer-validate.yml@v0.5.0
+    uses: inful/lefthooks/.github/workflows/consumer-validate.yml@74a4b6ac3340a4b5e9cc15aff54c70eed585de9b # v0.5.0
     # When the consumer bumps to a newer inful/lefthooks tag, update
     # both this ref AND the ref in lefthook.yml.
