@@ -110,10 +110,13 @@ func slogLevel(l Level) slog.Level {
 
 // New returns a logger that writes to w.
 //
-// format is "text" or "json"; the empty string means text.
-// level is "debug", "info", "warn" or "error"; the empty string means info.
-// An unknown value is an error.
-func New(w io.Writer, format, level string) (*slog.Logger, error) {
+// level is "debug", "info", "warn" or "error"; the empty string means
+// info. format is "text" or "json"; the empty string means text. An
+// unknown value is an error.
+//
+// The level comes first, the way the flags and the globals of the family
+// put it: --log-level before --log-format.
+func New(w io.Writer, level, format string) (*slog.Logger, error) {
 	if w == nil {
 		return nil, errors.New("logging: the writer is nil")
 	}
@@ -138,8 +141,12 @@ func New(w io.Writer, format, level string) (*slog.Logger, error) {
 // It is the only function in this package that changes global state. It
 // also sends the standard log package through the same logger, so a
 // log.Printf in the tool writes in the same shape as a logger.Info.
-func Setup(w io.Writer, format, level string) (*slog.Logger, error) {
-	logger, err := New(w, format, level)
+//
+// A tool that reads the level from a file reads it after the command
+// line is parsed, so it has to install the logger again: the one of the
+// parse holds the level of the command line.
+func Setup(w io.Writer, level, format string) (*slog.Logger, error) {
+	logger, err := New(w, level, format)
 	if err != nil {
 		return nil, err
 	}

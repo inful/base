@@ -16,7 +16,7 @@ import (
 func ExampleNew() {
 	var buf bytes.Buffer
 
-	logger, err := logging.New(&buf, "json", "debug")
+	logger, err := logging.New(&buf, "debug", "json")
 	if err != nil {
 		fmt.Println("error:", err)
 		return
@@ -43,7 +43,7 @@ func ExampleSetup() {
 	previous := slog.Default()
 	defer slog.SetDefault(previous)
 
-	logger, err := logging.Setup(&buf, "text", "warn")
+	logger, err := logging.Setup(&buf, "warn", "text")
 	if err != nil {
 		fmt.Println("error:", err)
 		return

@@ -19,6 +19,8 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
+	"runtime/debug"
 	"strings"
 
 	"github.com/alecthomas/kong"
@@ -44,6 +46,11 @@ const (
 //	    cli.Globals
 //	    Config string `name:"config" default:"mytool.yaml"`
 //	}
+//
+// Parse finds that copy itself, so the tool does not have to point at it.
+// It has to be the root: kong fills the globals in the struct it parses,
+// so a copy in a subcommand is filled instead of the one the logger is
+// built from, and the logging options would be ignored without a word.
 //
 // The flag names are the same in every tool. The environment variables
 // carry the tool's prefix, which Parse takes from App.EnvPrefix: with the
@@ -86,14 +93,6 @@ type App struct {
 	// variables. "MYTOOL_" gives $MYTOOL_LOG_LEVEL. An empty prefix gives
 	// the bare $LOG_LEVEL.
 	EnvPrefix string
-	// Globals receives the parsed logging options. It must be the address
-	// of the Globals field embedded in the root command struct.
-	//
-	// It has to be the root: kong fills the copy that is in the struct it
-	// parses, and a copy in a subcommand is filled instead of this one.
-	// Parse notices that and says so, because otherwise the logging
-	// options are ignored without a word.
-	Globals *Globals
 	// Parent is the context the command line is bound to.
 	//
 	// A nil value means the standard of the family: the process stops
@@ -125,25 +124,48 @@ type App struct {
 
 // Command is a parsed command line, ready to run.
 type Command struct {
-	// Context is the kong context. Call Context.Run(target, logger) to
-	// dispatch to the selected command.
-	Context *kong.Context
+	// Context is the context the commands receive. It is cancelled when
+	// the process receives SIGINT or SIGTERM, and when the application
+	// cancels the context it gave to Parse.
+	Context context.Context
 	// Logger is built from the parsed logging options.
 	Logger *slog.Logger
-	// Ctx is the context the commands receive. It is cancelled when the
-	// process receives SIGINT or SIGTERM, and when the application
-	// cancels the context it gave to Parse.
-	Ctx context.Context
-	// Stop cancels Ctx. When Parse created the context, it also releases
+	// Kong is the context of kong: what the parse found. A tool that
+	// needs the command that was selected reads it here.
+	Kong *kong.Context
+	// Stop cancels Context. When Parse created the context, it also releases
 	// the signal handler. It never cancels the context the application
 	// supplied: that one belongs to the application.
 	//
 	// Until it is called, the process ignores SIGINT and SIGTERM: they
-	// cancel Ctx instead of killing the process. A tool that forgets to
-	// call it cannot be stopped with Ctrl+C.
+	// cancel Context instead of killing the process. A tool that forgets
+	// to call it cannot be stopped with Ctrl+C.
 	//
 	// Call it with defer.
 	Stop context.CancelFunc
+}
+
+// Run runs the command the command line selected.
+//
+// It is the run of kong with the logger of the command line, and a panic
+// of the command is caught: a crash is a failure of the tool, and the
+// code of the family for a failure is 7. Go ends a process that panics
+// with 2, and the family reads 2 as a broken configuration.
+//
+// The panic is written to the log with its stack, and the error carries
+// the reason.
+func (c *Command) Run(target any) (err error) {
+	defer func() {
+		r := recover()
+		if r == nil {
+			return
+		}
+		c.Logger.Error("the command panicked",
+			slog.Any(logging.KeyError, r),
+			slog.String("stack", string(debug.Stack())))
+		err = Errorf(ExitInternal, "the command panicked: %v", r)
+	}()
+	return c.Kong.Run(target, c.Logger)
 }
 
 // The exit codes every tool in the family uses.
@@ -283,12 +305,6 @@ func Parse(args []string, target any, app App) (*Command, error) {
 		app.Name = filepath.Base(os.Args[0])
 	}
 
-	if app.Globals == nil {
-		err := errors.New("cli: App.Globals is required")
-		_, _ = fmt.Fprintf(stderr, "%s: %v\n", app.Name, err)
-		return nil, &Error{Code: ExitInternal, Err: err}
-	}
-
 	// The .env files are loaded before the command line is parsed, so a
 	// value in a file is a default that a flag can still override.
 	files := app.EnvFiles
@@ -322,12 +338,16 @@ func Parse(args []string, target any, app App) (*Command, error) {
 
 	// The globals have to be the ones in the command line: kong fills
 	// the copy that is in the struct it parses, so a copy in a
-	// subcommand is filled instead of the one the application gave, and
-	// the logging options would be ignored without a word.
-	if !globalsInTheCommandLine(parser, app.Globals) {
+	// subcommand is filled instead of the one the logger is built from,
+	// and the logging options would be ignored without a word.
+	//
+	// The copy is found in the target, so the tool does not have to point
+	// at it.
+	globals, err := globalsIn(target)
+	if err != nil {
 		stop()
-		_, _ = fmt.Fprintf(stderr, "%s: %s\n", app.Name, errGlobalsNotFound)
-		return nil, &Error{Code: ExitInternal, Err: errGlobalsNotFound}
+		_, _ = fmt.Fprintf(stderr, "%s: %s\n", app.Name, err)
+		return nil, &Error{Code: ExitInternal, Err: err}
 	}
 
 	kctx, err := parseArgs(parser, args)
@@ -360,14 +380,14 @@ func Parse(args []string, target any, app App) (*Command, error) {
 	//
 	// A value the logger does not know is left as it is: the logger
 	// refuses it below, and the refusal is the answer.
-	if l, err := logging.ParseLevel(app.Globals.LogLevel); err == nil {
-		app.Globals.LogLevel = string(l)
+	if l, err := logging.ParseLevel(globals.LogLevel); err == nil {
+		globals.LogLevel = string(l)
 	}
-	if f, err := logging.ParseFormat(app.Globals.LogFormat); err == nil {
-		app.Globals.LogFormat = string(f)
+	if f, err := logging.ParseFormat(globals.LogFormat); err == nil {
+		globals.LogFormat = string(f)
 	}
 
-	logger, err := logging.Setup(stderr, app.Globals.LogFormat, app.Globals.LogLevel)
+	logger, err := logging.Setup(stderr, globals.LogLevel, globals.LogFormat)
 	if err != nil {
 		// The command line of the user got it wrong: the help is the
 		// answer for a value that is not one of them.
@@ -382,7 +402,7 @@ func Parse(args []string, target any, app App) (*Command, error) {
 		return nil, &Error{Code: ExitUsage, Err: err}
 	}
 
-	return &Command{Context: kctx, Logger: logger, Ctx: ctx, Stop: stop}, nil
+	return &Command{Context: ctx, Logger: logger, Kong: kctx, Stop: stop}, nil
 }
 
 // streams returns the two streams of the application, with the defaults
@@ -450,29 +470,36 @@ func processContext(parent context.Context) (context.Context, context.CancelFunc
 	return context.WithCancel(parent)
 }
 
-// globalsInTheCommandLine reports whether the globals the application
-// gave are the ones the command line fills.
+// globalsIn returns the copy of the globals that the command line fills.
 //
-// kong fills the copy of the globals that is in the struct it parses,
-// so a copy in a subcommand is filled instead of the one the
-// application gave: the logging options would be ignored without a
-// word.
+// The globals are embedded in the root command struct, so the copy is
+// found there: kong fills the copy of the globals that is in the struct
+// it parses, so a copy in a subcommand is filled instead of the one the
+// logger is built from, and the logging options would be ignored without
+// a word.
 //
 // The copy is found by its address, so the check does not depend on the
 // value of the options: an empty value is a value the logger knows (it
 // means the default), and it cannot be mistaken for a copy that was
 // never filled.
-func globalsInTheCommandLine(parser *kong.Kong, globals *Globals) bool {
-	for _, f := range parser.Model.Flags {
-		if !f.Target.CanAddr() {
-			continue
-		}
-		level, ok := f.Target.Addr().Interface().(*string)
-		if ok && level == &globals.LogLevel {
-			return true
-		}
+func globalsIn(target any) (*Globals, error) {
+	v := reflect.ValueOf(target)
+	if v.Kind() != reflect.Pointer || v.IsNil() {
+		return nil, errGlobalsNotFound
 	}
-	return false
+	v = v.Elem()
+	if v.Kind() != reflect.Struct {
+		return nil, errGlobalsNotFound
+	}
+	field := v.FieldByName("Globals")
+	if !field.IsValid() || !field.CanAddr() {
+		return nil, errGlobalsNotFound
+	}
+	globals, ok := field.Addr().Interface().(*Globals)
+	if !ok {
+		return nil, errGlobalsNotFound
+	}
+	return globals, nil
 }
 
 // exitRequest is the value kong's exit function panics with.

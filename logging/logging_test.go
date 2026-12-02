@@ -84,7 +84,7 @@ func TestParseLevel(t *testing.T) {
 func TestNewWritesTheChosenFormat(t *testing.T) {
 	t.Run("text", func(t *testing.T) {
 		var buf bytes.Buffer
-		logger, err := New(&buf, "text", "info")
+		logger, err := New(&buf, "info", "text")
 		if err != nil {
 			t.Fatalf("New: %v", err)
 		}
@@ -100,7 +100,7 @@ func TestNewWritesTheChosenFormat(t *testing.T) {
 
 	t.Run("json", func(t *testing.T) {
 		var buf bytes.Buffer
-		logger, err := New(&buf, "json", "info")
+		logger, err := New(&buf, "info", "json")
 		if err != nil {
 			t.Fatalf("New: %v", err)
 		}
@@ -114,7 +114,7 @@ func TestNewWritesTheChosenFormat(t *testing.T) {
 
 func TestNewDropsEventsBelowTheLevel(t *testing.T) {
 	var buf bytes.Buffer
-	logger, err := New(&buf, "text", "warn")
+	logger, err := New(&buf, "warn", "text")
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -132,7 +132,7 @@ func TestNewDropsEventsBelowTheLevel(t *testing.T) {
 }
 
 func TestNewRejectsANilWriter(t *testing.T) {
-	logger, err := New(nil, "text", "info")
+	logger, err := New(nil, "info", "text")
 	if err == nil {
 		t.Fatal("New accepted a writer that is not there")
 	}
@@ -143,10 +143,10 @@ func TestNewRejectsANilWriter(t *testing.T) {
 
 func TestNewRejectsUnknownFormatAndLevel(t *testing.T) {
 	var buf bytes.Buffer
-	if _, err := New(&buf, "yaml", "info"); err == nil {
+	if _, err := New(&buf, "info", "yaml"); err == nil {
 		t.Error("New with an unknown format returned no error")
 	}
-	if _, err := New(&buf, "text", "verbose"); err == nil {
+	if _, err := New(&buf, "verbose", "text"); err == nil {
 		t.Error("New with an unknown level returned no error")
 	}
 }
@@ -156,7 +156,7 @@ func TestSetupInstallsTheDefaultLogger(t *testing.T) {
 	t.Cleanup(func() { slog.SetDefault(previous) })
 
 	var buf bytes.Buffer
-	logger, err := Setup(&buf, "text", "info")
+	logger, err := Setup(&buf, "info", "text")
 	if err != nil {
 		t.Fatalf("Setup: %v", err)
 	}
@@ -182,7 +182,7 @@ func TestSetupSendsTheStandardLogThroughTheLogger(t *testing.T) {
 	})
 
 	var buf bytes.Buffer
-	if _, err := Setup(&buf, "json", "info"); err != nil {
+	if _, err := Setup(&buf, "info", "json"); err != nil {
 		t.Fatalf("Setup: %v", err)
 	}
 
@@ -260,7 +260,7 @@ func TestRedactURL(t *testing.T) {
 
 func TestSetupRejectsAnUnknownFormat(t *testing.T) {
 	var buf bytes.Buffer
-	logger, err := Setup(&buf, "yaml", "info")
+	logger, err := Setup(&buf, "info", "yaml")
 	if err == nil {
 		t.Fatal("Setup accepted an unknown format")
 	}
@@ -271,7 +271,7 @@ func TestSetupRejectsAnUnknownFormat(t *testing.T) {
 
 func TestTheErrorLevelIsWritten(t *testing.T) {
 	var buf bytes.Buffer
-	logger, err := New(&buf, "text", "error")
+	logger, err := New(&buf, "error", "text")
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}

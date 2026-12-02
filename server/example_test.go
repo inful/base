@@ -96,8 +96,9 @@ func Example() {
 	cmd, err := cli.Parse(nil, &c, cli.App{
 		Name:      "mytool",
 		EnvPrefix: "MYTOOL_",
-		Globals:   &c.Globals,
-		// The .env files of the working directory are not wanted here.
+		// The .env files of the working directory are not wanted here: a
+		// test must not read the directory it runs in. A tool of the
+		// family usually wants them.
 		EnvFiles: []string{},
 		Stdout:   &stdout,
 		Stderr:   &stderr,
@@ -123,7 +124,7 @@ func Example() {
 	// command line is the lifetime of the process: Ctrl+C stops it.
 	done := make(chan error, 1)
 	go func() {
-		done <- lifecycle.Run(cmd.Ctx, lifecycle.App{
+		done <- lifecycle.Run(cmd.Context, lifecycle.App{
 			Logger:  cmd.Logger,
 			Runners: []lifecycle.Runner{{Name: "http", Run: srv.Run, Stop: srv.Stop}},
 		})
