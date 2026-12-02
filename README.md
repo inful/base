@@ -39,12 +39,15 @@ Env      $<APP>_LOG_LEVEL      same values as --log-level, in any case
          $<APP>_LOG_FORMAT     text|json
          $<APP>_CONFIG         app-specific config path (convention)
 
+         The flag and the environment are the same option in two
+         places, and they take the same values: the case of the value
+         and the spaces around it do not matter, in both of them.
          An empty value in one of the two logging ones is not a wrong
-         value: it means the default, the way the logger reads it. The
-         spaces around a value are ignored too.
-         A value that is not one of them is a broken configuration, not a
-         broken command line: the process exits with 2 and the help is not
-         offered.
+         value: it means the default, the way the logger reads it.
+         A value that is not one of them is a broken configuration when
+         it comes from the environment: the process exits with 2 and the
+         help is not offered. On the command line it is a command line
+         the user got wrong: the process exits with 1.
 
 Order    flag > environment > .env.local > .env > default
 
@@ -52,6 +55,10 @@ Order    flag > environment > .env.local > .env > default
          can set any variable that is not already set. A tool that must
          not read its working directory sets App.EnvFiles to an empty
          list.
+
+         A value in a file is the value the tool gets: a dollar sign in
+         it is a dollar sign and not a reference to another variable, so
+         a secret with a dollar sign in it arrives as it is written.
 
 Exit     0  success
          1  the command line could not be parsed
@@ -246,7 +253,9 @@ here. The server runs once: the listener is closed when it stops.
 The timeouts are the defaults of the server: 15 seconds for the request,
 5 seconds for the headers, 120 seconds for a connection that stays idle.
 The timeout for the answer is off, because a handler that streams its
-answer would be cut off in the middle of it.
+answer would be cut off in the middle of it. A timeout that is not
+positive is the default: a negative one would turn the timeout off, and
+a timeout that is off is a hole a slow client walks into.
 
 The middleware is a plain `func(http.Handler) http.Handler`, so a router
 that takes its own middleware, chi for instance, can use it as well:

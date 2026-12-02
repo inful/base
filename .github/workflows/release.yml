@@ -42,6 +42,17 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      - name: Check that the tag is on main
+        # A tag can point at any commit, and the release must hold a
+        # commit that is on main: a release of a commit that never was
+        # merged is a release nobody asked for.
+        run: |
+          git fetch --quiet origin main
+          if ! git merge-base --is-ancestor HEAD FETCH_HEAD; then
+            echo "the tag does not point at a commit that is on main"
+            exit 1
+          fi
+
       - name: Check the licence headers
         # The same script the CI runs, so the rule is in one place.
         run: ./scripts/check-licence.sh
@@ -54,8 +65,10 @@ jobs:
           govulncheck ./...
 
       - name: Run golangci-lint
-        # The same linter the CI runs, with the same version.
-        uses: golangci/golangci-lint-action@9fae48acfc02a90574d7c304a1758ef9895495fa # v7.0.1
+        # The same linter the CI runs, with the same version and the
+        # same action: the CI pins the action by commit, so the two
+        # workflows cannot drift apart.
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           version: v2.14.0
 

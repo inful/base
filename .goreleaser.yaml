@@ -56,8 +56,11 @@ changelog:
   # The commits between the last tag and this one. The history is short
   # and the types are the conventional ones, so the groups are the
   # conventional ones too.
+  #
+  # The newest commit comes first: that is the order every changelog
+  # and every release note is read in.
   use: git
-  sort: asc
+  sort: desc
   filters:
     exclude:
       - "^Merge "

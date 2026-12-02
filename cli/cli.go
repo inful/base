@@ -51,9 +51,14 @@ const (
 //
 // The prefix is interpolated into the environment variable names by kong,
 // so it does not have to be written into the struct of every tool.
+//
+// The value of a flag is read the way the logger reads it: the case of
+// the value and the spaces around it do not matter, and a value the
+// logger does not know is refused. The environment behaves the same
+// way, so one value works in both places.
 type Globals struct {
-	LogLevel  string `kong:"name='log-level',env='${prefix=}LOG_LEVEL',enum='debug,info,warn,warning,error',default='info',help='Minimum severity written to the log.'"`
-	LogFormat string `kong:"name='log-format',env='${prefix=}LOG_FORMAT',enum='text,json',default='text',help='Format of the log output.'"`
+	LogLevel  string `kong:"name='log-level',env='${prefix=}LOG_LEVEL',default='info',help='Minimum severity written to the log: debug, info, warn, warning, error.'"`
+	LogFormat string `kong:"name='log-format',env='${prefix=}LOG_FORMAT',default='text',help='Format of the log output: text, json.'"`
 }
 
 // Version is the version of the binary. Set it at build time:
@@ -108,6 +113,8 @@ type App struct {
 	// a directory it does not trust takes that directory's configuration.
 	// A variable that is already in the environment is never touched, and
 	// a tool that must not read the working directory sets an empty list.
+	// A value in a file is the value the tool gets: a dollar sign in it
+	// is a dollar sign and not a reference to another variable.
 	EnvFiles []string
 	// Version overrides the package-level Version. An empty value uses it.
 	Version string
@@ -221,6 +228,11 @@ var errGlobalsNotFound = errors.New("cli: the globals are not in the command lin
 // the default, and neither the case of the value nor the spaces around
 // it matter.
 //
+// The flag of a logging option is read the same way: an empty value
+// means the default, the case of the value and the spaces around it do
+// not matter, and a value the logger does not know is a command line
+// the user got wrong.
+//
 // It also builds the logger and installs it as slog.Default, so the log
 // of the whole process goes to the stderr of the application. An
 // application that wants another logger has to set it after Parse.
@@ -307,16 +319,15 @@ func Parse(args []string, target any, app App) (*Command, error) {
 		return nil, &Error{Code: ExitInternal, Err: err}
 	}
 
-	// kong writes the defaults into the globals it finds, so an empty
-	// level after the parse means it did not find them: the application
-	// gave Parse a copy that is not the one in the command line. The
-	// logging options would be ignored without a word.
-	//
-	// Emptying them before the parse makes that true even when the
-	// application filled them: kong overwrites whatever was there with
-	// its own defaults anyway.
-	app.Globals.LogLevel = ""
-	app.Globals.LogFormat = ""
+	// The globals have to be the ones in the command line: kong fills
+	// the copy that is in the struct it parses, so a copy in a
+	// subcommand is filled instead of the one the application gave, and
+	// the logging options would be ignored without a word.
+	if !globalsInTheCommandLine(parser, app.Globals) {
+		stop()
+		_, _ = fmt.Fprintf(stderr, "%s: %s\n", app.Name, errGlobalsNotFound)
+		return nil, &Error{Code: ExitInternal, Err: errGlobalsNotFound}
+	}
 
 	kctx, err := parseArgs(parser, args)
 	if err != nil {
@@ -340,22 +351,34 @@ func Parse(args []string, target any, app App) (*Command, error) {
 		return nil, &Error{Code: code, Err: err}
 	}
 
-	// The fault is in the tool, not in the configuration of the user, so
-	// it is the exit code for anything else.
-	if app.Globals.LogLevel == "" {
-		stop()
-		_, _ = fmt.Fprintf(stderr, "%s: %s\n", app.Name, errGlobalsNotFound)
-		return nil, &Error{Code: ExitInternal, Err: errGlobalsNotFound}
+	// The value of the flag is put in the shape the logger reads it, so
+	// the flag and the environment have the same rule: the case of the
+	// value and the spaces around it do not matter. The value is put
+	// back into the globals, so the tool reads the value the logger
+	// uses.
+	//
+	// A value the logger does not know is left as it is: the logger
+	// refuses it below, and the refusal is the answer.
+	if l, err := logging.ParseLevel(app.Globals.LogLevel); err == nil {
+		app.Globals.LogLevel = string(l)
+	}
+	if f, err := logging.ParseFormat(app.Globals.LogFormat); err == nil {
+		app.Globals.LogFormat = string(f)
 	}
 
 	logger, err := logging.Setup(stderr, app.Globals.LogFormat, app.Globals.LogLevel)
 	if err != nil {
-		// The level comes from the list in the command line, so the logger
-		// only refuses it when the two lists have drifted apart. That is a
-		// fault in this library, not in the command line of the user.
+		// The command line of the user got it wrong: the help is the
+		// answer for a value that is not one of them.
+		//
+		// The value of the flag is put in the shape the logger reads it
+		// before it gets here, so the case of the value and the spaces
+		// around it do not matter, and the flag and the environment have
+		// the same rule.
 		stop()
 		_, _ = fmt.Fprintf(stderr, "%s: %v\n", app.Name, err)
-		return nil, &Error{Code: ExitInternal, Err: err}
+		_, _ = fmt.Fprintf(stderr, "Try '%s --help' for usage.\n", app.Name)
+		return nil, &Error{Code: ExitUsage, Err: err}
 	}
 
 	return &Command{Context: kctx, Logger: logger, Ctx: ctx, Stop: stop}, nil
@@ -426,6 +449,31 @@ func processContext(parent context.Context) (context.Context, context.CancelFunc
 	return context.WithCancel(parent)
 }
 
+// globalsInTheCommandLine reports whether the globals the application
+// gave are the ones the command line fills.
+//
+// kong fills the copy of the globals that is in the struct it parses,
+// so a copy in a subcommand is filled instead of the one the
+// application gave: the logging options would be ignored without a
+// word.
+//
+// The copy is found by its address, so the check does not depend on the
+// value of the options: an empty value is a value the logger knows (it
+// means the default), and it cannot be mistaken for a copy that was
+// never filled.
+func globalsInTheCommandLine(parser *kong.Kong, globals *Globals) bool {
+	for _, f := range parser.Model.Flags {
+		if !f.Target.CanAddr() {
+			continue
+		}
+		level, ok := f.Target.Addr().Interface().(*string)
+		if ok && level == &globals.LogLevel {
+			return true
+		}
+	}
+	return false
+}
+
 // exitRequest is the value kong's exit function panics with.
 type exitRequest struct{ code int }
 
@@ -487,7 +535,19 @@ func loadEnv(name string, files []string, stderr io.Writer) {
 
 		// A file that an editor wrote with a byte order mark starts with
 		// three bytes the parser does not know.
-		vars, err := godotenv.UnmarshalBytes(bytes.TrimPrefix(content, []byte(byteOrderMark)))
+		//
+		// A dollar sign in a value is a dollar sign, not a reference to
+		// another variable. The parser of godotenv expands $NAME against
+		// the variables of the same file, and a name it does not know
+		// becomes an empty string. The file holds the secrets of the
+		// tool, so a secret must not be changed on the way in: a token
+		// written as $OTHER_TOKEN would arrive empty, and a password
+		// with a dollar sign in it would arrive shortened.
+		//
+		// Escaping the dollar sign keeps the value as the file writes
+		// it.
+		safe := bytes.ReplaceAll(content, []byte("$"), []byte(`\$`))
+		vars, err := godotenv.UnmarshalBytes(bytes.TrimPrefix(safe, []byte(byteOrderMark)))
 		if err != nil {
 			// The error of the parser holds the content of the file.
 			_, _ = fmt.Fprintf(stderr, "%s: %s: the file could not be read\n", name, f)
@@ -495,6 +555,11 @@ func loadEnv(name string, files []string, stderr io.Writer) {
 		}
 
 		for key, value := range vars {
+			// The escape is taken back out: the parser keeps it in a
+			// value that is quoted with single quotes, and a dollar
+			// sign in a value is a dollar sign.
+			value = strings.ReplaceAll(value, `\$`, "$")
+
 			// The environment of the process wins over every file.
 			if _, ok := os.LookupEnv(key); ok {
 				continue

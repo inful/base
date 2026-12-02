@@ -25,7 +25,7 @@ every tool.
 | Logging library | The standard `log/slog` | It is already what every project uses. There is no logrus or zap anywhere in the family. |
 | Router | None — an HTTP server takes an `http.Handler` | One project uses chi, two use `net/http`. A library that picks the router picks a fight with the project. |
 | The HTTP server | `base/server`, a runner of the lifecycle | Three projects had three HTTP stacks: three copies of the timeouts, three copies of the graceful shutdown and three copies of the same middleware. The server takes the handler, leaves the router to the project, and is a `lifecycle.Runner`: `Run` serves the requests until the context is done, `Stop` shuts the server down. |
-| An unknown log format or level | An **error**, not a silent fallback | A typo in `LOG_FORMAT` must not quietly change the shape of a running service's output. An empty value is not a wrong value: it means `text` and `info`, and neither the case of the value nor the spaces around it matter. |
+| An unknown log format or level | An **error**, not a silent fallback | A typo in `LOG_FORMAT` must not quietly change the shape of a running service's output. An empty value is not a wrong value: it means `text` and `info`, and neither the case of the value nor the spaces around it matter. The flag and the environment are the same option in two places, and they take the same values: a value that is not one of them is a broken configuration in the environment (exit 2) and a command line the user got wrong on the flag (exit 1). |
 | The exit codes | The table `mreview` and `repo-mr-file` already agreed on | Two projects in the family had already converged on the same numbers. `base` keeps them and adds `1 = usage`. |
 | The code of a failure | It wins over a cancellation | The exit code of a cancellation is the exit code of a clean stop, so a failure that holds a cancellation must not look like a clean stop. The code of the tool is kept: the tool said what kind of problem it is, and that is the code the process exits with. |
 | The logging options | `cli.Globals` is embedded in the root command struct | kong fills the globals in the struct it parses. A copy in a subcommand is filled instead of the one the logger is built from, and the options are ignored without a word. `Parse` notices that and says so. |
@@ -92,7 +92,10 @@ Every one of these is a decision, not an oversight.
 
 - `shortcut:` the `.env` files are read from the working directory and
   they can set any variable that is not already set. A tool that must not
-  read its working directory sets `App.EnvFiles` to an empty list.
+  read its working directory sets `App.EnvFiles` to an empty list. A
+  value in a file is the value the tool gets: a dollar sign in it is a
+  dollar sign and not a reference to another variable, so a secret with a
+  dollar sign in it is not changed on the way in.
 - The version flag prints the version of the tool, not the version of
   `base`: `cli.Version` is one variable that every binary sets for itself
   with the same `-X` path, so a release pipeline needs no per-tool

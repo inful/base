@@ -237,6 +237,89 @@ func TestParseAcceptsAnEmptyLoggingVariableInAFile(t *testing.T) {
 	}
 }
 
+// TestParseAcceptsALoggingFlagInAnyCase covers the rule of the family
+// on the side of the command line: the logger reads a level in any case,
+// so the flag does too.
+//
+// The flag and the environment are the same option in two places, and
+// they used to have two rules: the environment took the value in any
+// case, the flag did not.
+func TestParseAcceptsALoggingFlagInAnyCase(t *testing.T) {
+	cases := []struct {
+		name       string
+		args       []string
+		wantLevel  string
+		wantFormat string
+	}{
+		{name: "the level in capitals", args: []string{"--log-level=DEBUG"}, wantLevel: "debug", wantFormat: "text"},
+		{name: "the level with spaces around it", args: []string{"--log-level= debug "}, wantLevel: "debug", wantFormat: "text"},
+		{name: "the format in capitals", args: []string{"--log-format=JSON"}, wantLevel: "info", wantFormat: "json"},
+		{name: "the format with spaces around it", args: []string{"--log-format= json "}, wantLevel: "info", wantFormat: "json"},
+		{name: "an empty level is the default", args: []string{"--log-level="}, wantLevel: "info", wantFormat: "text"},
+		{name: "an empty format is the default", args: []string{"--log-format="}, wantLevel: "info", wantFormat: "text"},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var cli testCLI
+			var stdout, stderr strings.Builder
+			cmd, err := parse(t, c.args, &cli, &stdout, &stderr)
+			if err != nil {
+				t.Fatalf("Parse: %v (stderr: %s)", err, stderr.String())
+			}
+			defer cmd.Stop()
+
+			if cli.LogLevel != c.wantLevel {
+				t.Errorf("LogLevel = %q, want %q", cli.LogLevel, c.wantLevel)
+			}
+			if cli.LogFormat != c.wantFormat {
+				t.Errorf("LogFormat = %q, want %q", cli.LogFormat, c.wantFormat)
+			}
+		})
+	}
+}
+
+// TestParseKeepsADollarSignInAnEnvFile covers the rule of the .env
+// files: the value in the file is the value the tool gets.
+//
+// The parser of godotenv expands $NAME against the variables of the same
+// file, and a name it does not know becomes an empty string. A secret
+// with a dollar sign in it was shortened on the way in, and a token
+// written as $OTHER_TOKEN arrived empty.
+func TestParseKeepsADollarSignInAnEnvFile(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	content := "TESTTOOL_PASSWORD=pa$WORD\n" +
+		"TESTTOOL_TOKEN=abc$SECRET123\n" +
+		"TESTTOOL_QUOTED='pa$WORD'\n" +
+		"TESTTOOL_PLAIN=plain\n"
+	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var c testCLI
+	var stdout, stderr strings.Builder
+	cmd, err := parse(t, nil, &c, &stdout, &stderr)
+	if err != nil {
+		t.Fatalf("Parse: %v (stderr: %s)", err, stderr.String())
+	}
+	defer cmd.Stop()
+
+	for key, want := range map[string]string{
+		"TESTTOOL_PASSWORD": "pa$WORD",
+		"TESTTOOL_TOKEN":    "abc$SECRET123",
+		"TESTTOOL_QUOTED":   "pa$WORD",
+		"TESTTOOL_PLAIN":    "plain",
+	} {
+		if got := os.Getenv(key); got != want {
+			t.Errorf("%s = %q, want %q", key, got, want)
+		}
+		// The files are loaded into the environment of the process, so
+		// the variables stay for the other tests.
+		t.Cleanup(func() { _ = os.Unsetenv(key) })
+	}
+}
+
 func TestParseRejectsAnUnknownLogLevel(t *testing.T) {
 	var stdout, stderr strings.Builder
 	_, err := parse(t, []string{"--log-level=verbose"}, &testCLI{}, &stdout, &stderr)
@@ -989,36 +1072,36 @@ func TestAnErrorWithoutACauseStillHasAMessage(t *testing.T) {
 	}
 }
 
-// TestTheEnumAndTheLevelsAgree pins the list of levels and formats the
-// command line accepts to the list the logger understands.
+// TestTheTagAndTheLevelsAgree pins the list of levels and formats the
+// help of the command line names to the list the logger understands.
 //
-// The two lists live in different places: the enum is in the tag of the
-// field, and the logger has its own. If they drift, the command line
-// accepts a value the logger refuses, and the tool fails with a message
-// about a value it just took.
-func TestTheEnumAndTheLevelsAgree(t *testing.T) {
+// The two lists live in different places: the help of the field carries
+// the one of the command line, and the logger has its own. If they
+// drift, the help names a value the logger refuses, and the tool fails
+// with a message about a value it just took.
+func TestTheTagAndTheLevelsAgree(t *testing.T) {
 	typ := reflect.TypeOf(Globals{})
 
-	levels := enumValues(t, field(t, typ, "LogLevel"))
-	if got, want := strings.Join(levels, ", "), logging.Levels; got != want {
-		t.Errorf("the command line accepts %q, the logger accepts %q", got, want)
-	}
-
-	formats := enumValues(t, field(t, typ, "LogFormat"))
-	if got, want := strings.Join(formats, ", "), logging.Formats; got != want {
-		t.Errorf("the command line accepts %q, the logger accepts %q", got, want)
+	for name, list := range map[string]string{
+		"LogLevel":  logging.Levels,
+		"LogFormat": logging.Formats,
+	} {
+		tag := field(t, typ, name).Tag.Get("kong")
+		if !strings.Contains(tag, list) {
+			t.Errorf("the help of %s does not name %q: %q", name, list, tag)
+		}
 	}
 
 	// Every value the command line takes has to be one the logger takes,
 	// and the message the logger prints has to name them all: a message
 	// that leaves one out tells the user it does not work.
-	for _, value := range levels {
+	for _, value := range strings.Split(logging.Levels, ", ") {
 		if _, err := logging.ParseLevel(value); err != nil {
 			t.Errorf("the command line accepts %q but the logger does not: %v", value, err)
 		}
 	}
 	_, err := logging.ParseLevel("nope")
-	for _, value := range levels {
+	for _, value := range strings.Split(logging.Levels, ", ") {
 		if !strings.Contains(err.Error(), value) {
 			t.Errorf("the message %q does not name %q", err, value)
 		}
@@ -1033,23 +1116,6 @@ func field(t *testing.T, typ reflect.Type, name string) reflect.StructField {
 		t.Fatalf("the struct has no field %s", name)
 	}
 	return f
-}
-
-// enumValues reads the values of an enum='a,b,c' tag.
-func enumValues(t *testing.T, f reflect.StructField) []string {
-	t.Helper()
-	tag := f.Tag.Get("kong")
-	const prefix = "enum='"
-	start := strings.Index(tag, prefix)
-	if start == -1 {
-		t.Fatalf("the tag %q has no enum", tag)
-	}
-	rest := tag[start+len(prefix):]
-	end := strings.Index(rest, "'")
-	if end == -1 {
-		t.Fatalf("the tag %q has no closed enum", tag)
-	}
-	return strings.Split(rest[:end], ",")
 }
 
 // TestParseReportsGlobalsThatAreNotInTheCommandLine covers the case

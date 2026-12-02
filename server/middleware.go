@@ -50,6 +50,13 @@ func Logging(logger *slog.Logger) func(http.Handler) http.Handler {
 			wrapped := &responseWriter{ResponseWriter: w, status: http.StatusOK}
 			next.ServeHTTP(wrapped, r)
 
+			// The arguments are built only when the line is written: the
+			// logger checks the level inside the call, and the slice and
+			// the boxes would be spent on a line nobody reads.
+			if !logger.Enabled(r.Context(), slog.LevelInfo) {
+				return
+			}
+
 			args := []any{
 				slog.String(logging.KeyMethod, r.Method),
 				slog.String(logging.KeyPath, r.URL.Path),
