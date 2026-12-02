@@ -37,16 +37,8 @@ jobs:
           cache: true
 
       - name: Check the licence headers
-        run: |
-          # grep -L exits 1 when every file has the header, and that
-          # would end the step under `set -e`. The exit code is not the
-          # answer here; the list is.
-          missing=$(grep -L "SPDX-License-Identifier" $(find . -name '*.go' -not -path './.git/*') || true)
-          if [ -n "$missing" ]; then
-            echo "these files have no licence header:"
-            echo "$missing"
-            exit 1
-          fi
+        # The same script the release runs, so the rule is in one place.
+        run: ./scripts/check-licence.sh
 
       - name: Run tests
         # The race detector runs every test as well, so this one step is

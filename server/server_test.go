@@ -309,10 +309,99 @@ func TestTheServerSaysWhenItDoesNotShutDownCleanly(t *testing.T) {
 
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		if strings.Contains(buf.String(), "did not shut down cleanly") {
+		if strings.Contains(buf.String(), "did not finish in time") {
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Errorf("the server did not say that it did not shut down cleanly: %q", buf.String())
+	t.Errorf("the server did not say that the requests did not finish in time: %q", buf.String())
+}
+
+// TestTheServerSaysTheDrainIsNotAFailureOfTheProcess holds the promise of
+// the warning of the drain: the requests in flight did not finish, but the
+// shutdown itself is not a failure of the process.
+func TestTheServerSaysTheDrainIsNotAFailureOfTheProcess(t *testing.T) {
+	inFlight := make(chan struct{})
+	release := make(chan struct{})
+	logger, buf := testLogger()
+
+	srv, err := New(logger, "127.0.0.1:0", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(inFlight)
+		<-release
+	}), Options{ShutdownTimeout: 10 * time.Millisecond})
+	if err != nil {
+		t.Fatalf("could not create the server: %v", err)
+	}
+	t.Cleanup(func() { close(release) })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	go func() { _ = srv.Run(ctx) }()
+	go func() {
+		resp, err := http.Get("http://" + srv.Addr() + "/")
+		if err == nil {
+			_ = resp.Body.Close()
+		}
+	}()
+
+	select {
+	case <-inFlight:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the request never reached the handler")
+	}
+
+	cancel()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if strings.Contains(buf.String(), "did not finish in time") {
+			if strings.Contains(buf.String(), "level=ERROR") {
+				t.Errorf("the drain is written as an error of the process: %q", buf.String())
+			}
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Errorf("the server did not say that the requests did not finish in time: %q", buf.String())
+}
+
+func TestNewRefusesAHandlerThatIsNotThere(t *testing.T) {
+	_, err := New(nil, "127.0.0.1:0", nil, Options{})
+	if err == nil {
+		t.Fatal("the server took a handler that is not there")
+	}
+}
+
+func TestRunRefusesToRunTwice(t *testing.T) {
+	srv := newTestServer(t, http.NotFoundHandler())
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	done := make(chan error, 1)
+	go func() { done <- srv.Run(ctx) }()
+
+	// The first run is the one that serves.
+	resp, err := http.Get("http://" + srv.Addr() + "/")
+	if err != nil {
+		t.Fatalf("the request: %v", err)
+	}
+	_ = resp.Body.Close()
+
+	// The server is run again: it must not take the process down.
+	second := make(chan error, 1)
+	go func() { second <- srv.Run(ctx) }()
+
+	select {
+	case err := <-second:
+		if err == nil {
+			t.Fatal("the server ran a second time")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the second run did not end")
+	}
+
+	cancel()
+	<-done
 }

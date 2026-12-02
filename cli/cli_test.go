@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/inful/base/internal/testutil"
 	"github.com/inful/base/lifecycle"
 	"github.com/inful/base/logging"
 )
@@ -73,19 +74,6 @@ func parse(t *testing.T, args []string, c *testCLI, stdout, stderr *strings.Buil
 		Stdout:      stdout,
 		Stderr:      stderr,
 	})
-}
-
-// sendInterrupt sends SIGINT to this process, the way an operator does
-// it. A platform that cannot send an interrupt to itself skips the test.
-func sendInterrupt(t *testing.T) {
-	t.Helper()
-	p, err := os.FindProcess(os.Getpid())
-	if err != nil {
-		t.Fatalf("could not find the process: %v", err)
-	}
-	if err := p.Signal(os.Interrupt); err != nil {
-		t.Skipf("this platform cannot send an interrupt to itself: %v", err)
-	}
 }
 
 func TestParseReadsTheLoggingFlags(t *testing.T) {
@@ -360,7 +348,7 @@ func TestParseCancelsTheContextOnInterrupt(t *testing.T) {
 	if cmd.Ctx == nil {
 		t.Fatal("the command carries no context")
 	}
-	sendInterrupt(t)
+	testutil.SendInterrupt(t)
 	select {
 	case <-cmd.Ctx.Done():
 	case <-time.After(time.Second):
@@ -474,7 +462,7 @@ func TestAServeSubcommandCanSuperviseAServiceItself(t *testing.T) {
 	}
 
 	// The process is asked to stop, the way an operator does it.
-	sendInterrupt(t)
+	testutil.SendInterrupt(t)
 
 	select {
 	case err := <-done:
@@ -1224,6 +1212,16 @@ func TestErrorfCarriesTheCode(t *testing.T) {
 	if !strings.Contains(err.Error(), "config.yaml") {
 		t.Errorf("error = %q, want it to carry the message", err.Error())
 	}
+
+	// The code is in the error itself, so the lifecycle finds it in the
+	// chain of causes.
+	var coded *Error
+	if !errors.As(err, &coded) {
+		t.Fatalf("error = %q, want it to carry the code", err.Error())
+	}
+	if got := coded.ExitCode(); got != ExitConfig {
+		t.Errorf("the code of the error is %d, want %d", got, ExitConfig)
+	}
 }
 
 // TestTheExitCodeOfARunnerErrorSurvivesTheWrap checks that the layers
@@ -1268,6 +1266,77 @@ func TestTheExitCodeOfAStopFunctionThatFailsWithACancellation(t *testing.T) {
 	}
 	if got := ExitCode(err); got != ExitInternal {
 		t.Errorf("exit code = %d, want %d: the failure must not look like a clean stop", got, ExitInternal)
+	}
+}
+
+// TestTheExitCodeOfACodedStopFunctionSurvivesACancellationOfItsOwn holds
+// the promise of the table of the exit codes: a Stop function that fails
+// with a coded error keeps its code, even when a Stop function next to it
+// fails with a cancellation of its own.
+func TestTheExitCodeOfACodedStopFunctionSurvivesACancellationOfItsOwn(t *testing.T) {
+	err := lifecycle.Run(context.Background(), lifecycle.App{
+		StopTimeout:     50 * time.Millisecond,
+		ShutdownTimeout: time.Second,
+		Runners: []lifecycle.Runner{
+			{
+				Name: "auth",
+				Run:  func(context.Context) error { return nil },
+				Stop: func(context.Context) error { return Errorf(ExitAuth, "the token was refused") },
+			},
+			{
+				Name: "worker",
+				Run:  func(context.Context) error { return nil },
+				Stop: func(context.Context) error { return context.Canceled },
+			},
+		},
+	})
+	if err == nil {
+		t.Fatal("Run = nil, want the failure of the stop functions")
+	}
+	if got := ExitCode(err); got != ExitAuth {
+		t.Errorf("exit code = %d, want %d: the code of the tool must survive", got, ExitAuth)
+	}
+}
+
+// TestTheExitCodeOfARunnerThatFailsWithACancellationSurvives holds the
+// same promise for the runner path: the code of the tool wins over the
+// cancellation it holds.
+func TestTheExitCodeOfARunnerThatFailsWithACancellationSurvives(t *testing.T) {
+	err := lifecycle.Run(context.Background(), lifecycle.App{
+		Runners: []lifecycle.Runner{{
+			Name: "auth",
+			Run: func(context.Context) error {
+				return Errorf(ExitAuth, "the token was refused: %w", context.Canceled)
+			},
+		}},
+	})
+	if err == nil {
+		t.Fatal("Run = nil, want the failure of the runner")
+	}
+	if got := ExitCode(err); got != ExitAuth {
+		t.Errorf("exit code = %d, want %d: the code of the tool must win over the cancellation", got, ExitAuth)
+	}
+}
+
+// TestParseRejectsALogLevelInTheEnvironmentThatIsNotOne holds the promise
+// of the table of the exit codes: a broken environment variable is a
+// broken configuration, not a broken command line.
+func TestParseRejectsALogLevelInTheEnvironmentThatIsNotOne(t *testing.T) {
+	t.Setenv("TESTTOOL_LOG_LEVEL", "nonsense")
+
+	var stdout, stderr strings.Builder
+	_, err := parse(t, nil, &testCLI{}, &stdout, &stderr)
+	if err == nil {
+		t.Fatal("Parse accepted a log level that is not one")
+	}
+	if got := ExitCode(err); got != ExitConfig {
+		t.Errorf("exit code = %d, want %d: the configuration is broken", got, ExitConfig)
+	}
+	if strings.Contains(stderr.String(), "--help") {
+		t.Errorf("stderr = %q, want it not to point at the help: the command line was fine", stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "TESTTOOL_LOG_LEVEL") {
+		t.Errorf("stderr = %q, want it to name the variable", stderr.String())
 	}
 }
 

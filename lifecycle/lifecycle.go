@@ -45,10 +45,64 @@ const (
 // receives SIGINT or SIGTERM, and a function that stops the handler and
 // releases the context.
 //
-// The returned function must be called, usually with defer. The signal
-// handler stays registered until it is.
+// The first signal asks the process to stop. The handler is released then,
+// so the second signal has its default effect and ends the process: a
+// shutdown can hang, and the operator has to be able to end it.
+//
+// The returned function must be called, usually with defer.
 func SignalContext(parent context.Context) (context.Context, context.CancelFunc) {
-	return signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)
+	ctx, cancel := context.WithCancel(parent)
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+
+	go func() {
+		select {
+		case <-signals:
+			// The first signal asks the process to stop.
+			cancel()
+		case <-ctx.Done():
+		}
+		// The handler is released: the next signal ends the process.
+		signal.Reset(os.Interrupt, syscall.SIGTERM)
+	}()
+
+	return ctx, func() {
+		signal.Stop(signals)
+		cancel()
+	}
+}
+
+// coder is an error that carries the exit code of the process.
+//
+// The lifecycle does not know the type of the error, only the shape: an
+// error that carries a code keeps it, even when it holds a cancellation.
+// The code of the tool wins over the cancellation, because the tool said
+// what kind of problem it is.
+//
+// The cli package has the error that carries the code. A tool with an
+// error of its own gives it the same shape and its code is kept too.
+type coder interface {
+	ExitCode() int
+}
+
+// asFailure returns the error of a runner or a Stop function that failed.
+//
+// A failure that holds a cancellation must not look like a clean stop: the
+// exit code of a cancellation is the exit code of a clean stop. The reason
+// stays in the text, not in the chain of causes, so the failure is a
+// failure.
+//
+// An error that carries the code of the tool keeps its chain: the code is
+// found in the chain, and it wins over the cancellation.
+func asFailure(err error) error {
+	if !errors.Is(err, context.Canceled) {
+		return err
+	}
+	var coded coder
+	if errors.As(err, &coded) {
+		return err
+	}
+	return errors.New("a cancellation of its own: " + err.Error())
 }
 
 // shutdown calls the functions in reverse order, under one deadline.
@@ -151,8 +205,10 @@ type App struct {
 // cancelled. A runner that fails with a cancellation of its own, while the
 // process is still running, is a failure: it is reported and it stops the
 // other runners. Its error does not carry the cancellation, because the
-// exit code of a cancellation is the exit code of a clean stop. Any other
-// error is returned with the name of the runner that produced it.
+// exit code of a cancellation is the exit code of a clean stop. An error
+// that carries the code of the tool keeps its chain, and the code wins
+// over the cancellation: the tool said what kind of problem it is. Any
+// other error is returned with the name of the runner that produced it.
 //
 // A runner that the hard stop released is a clean shutdown: the error it
 // ends with is the shutdown, not a failure. It is written to the log at
@@ -164,6 +220,11 @@ type App struct {
 // failure too: the work in flight is not released. It keeps the reason in
 // the text, not in the chain of causes, so it does not look like the
 // shutdown.
+//
+// The conversion happens per Stop function, so the code of one of them is
+// not thrown away with the cancellation of another: an error that carries
+// the code of the tool keeps its chain, and the code wins over the
+// cancellation.
 //
 // With no runners Run returns straight away.
 func Run(ctx context.Context, app App) error {
@@ -215,16 +276,7 @@ func Run(ctx context.Context, app App) error {
 						slog.String("error", err.Error()))
 					return nil
 				}
-				failure := fmt.Errorf("runner %q: %w", runner.Name, err)
-				if errors.Is(err, context.Canceled) {
-					// The cancellation is the runner's own, not the
-					// shutdown. It is a failure, and it must not
-					// look like the shutdown: the exit code of a
-					// cancellation is the exit code of a clean stop.
-					// The reason stays in the text, not in the
-					// chain of causes.
-					failure = fmt.Errorf("runner %q failed with a cancellation of its own: %s", runner.Name, err.Error())
-				}
+				failure := fmt.Errorf("runner %q: %w", runner.Name, asFailure(err))
 				failures <- failure
 				return failure
 			}
@@ -301,18 +353,14 @@ func shutdownRunners(ctx context.Context, app App, logger *slog.Logger, done <-c
 			// runner that ends because of it is the shutdown, not a
 			// failure.
 			flag.Store(true)
-			return runner.Stop(ctx)
+			err := runner.Stop(ctx)
+			if err == nil {
+				return nil
+			}
+			return fmt.Errorf("the stop function of runner %q failed: %w", runner.Name, asFailure(err))
 		})
 	}
 	stopErr := shutdown(shutdownCtx, stops...)
-	if errors.Is(stopErr, context.Canceled) {
-		// The cancellation is the Stop function's own, not the
-		// shutdown. It is a failure, and it must not look like the
-		// shutdown: the exit code of a cancellation is the exit code of
-		// a clean stop. The reason stays in the text, not in the chain
-		// of causes.
-		stopErr = fmt.Errorf("the stop functions failed with a cancellation of their own: %s", stopErr.Error())
-	}
 
 	// The runners that were stuck had their Stop called; give them the
 	// chance to return now.

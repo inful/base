@@ -6,32 +6,23 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
+	"os/exec"
 	"strings"
 	"sync"
 	"testing"
 	"time"
-)
 
-// sendInterrupt sends SIGINT to this process, the way an operator does
-// it. A platform that cannot send an interrupt to itself skips the test.
-func sendInterrupt(t *testing.T) {
-	t.Helper()
-	p, err := os.FindProcess(os.Getpid())
-	if err != nil {
-		t.Fatalf("could not find the process: %v", err)
-	}
-	if err := p.Signal(os.Interrupt); err != nil {
-		t.Skipf("this platform cannot send an interrupt to itself: %v", err)
-	}
-}
+	"github.com/inful/base/internal/testutil"
+)
 
 func TestSignalContextCancelsOnInterrupt(t *testing.T) {
 	ctx, stop := SignalContext(context.Background())
 	defer stop()
 
-	sendInterrupt(t)
+	testutil.SendInterrupt(t)
 
 	select {
 	case <-ctx.Done():
@@ -542,6 +533,153 @@ func TestRunKeepsTheFailureOfAStopFunctionThatFailsWithACancellation(t *testing.
 	if errors.Is(err, context.Canceled) {
 		t.Errorf("Run error = %q, want it not to look like the shutdown", err)
 	}
+}
+
+// codedError is an error that carries the exit code of the process. It is
+// the shape the lifecycle looks for: the code of the tool is kept, even
+// when the error holds a cancellation.
+type codedError struct {
+	code int
+	err  error
+}
+
+func (e *codedError) Error() string { return e.err.Error() }
+
+func (e *codedError) Unwrap() error { return e.err }
+
+func (e *codedError) ExitCode() int { return e.code }
+
+// TestTheCodeOfACodedStopFunctionSurvivesACancellationOfItsOwn holds the
+// promise of the doc of Run: the error of a Stop function that carries a
+// code keeps it, even when a Stop function next to it fails with a
+// cancellation of its own.
+func TestTheCodeOfACodedStopFunctionSurvivesACancellationOfItsOwn(t *testing.T) {
+	err := Run(context.Background(), App{
+		StopTimeout:     50 * time.Millisecond,
+		ShutdownTimeout: time.Second,
+		Runners: []Runner{
+			{
+				Name: "auth",
+				Run:  func(context.Context) error { return nil },
+				Stop: func(context.Context) error {
+					return &codedError{code: 3, err: errors.New("the token was refused")}
+				},
+			},
+			{
+				Name: "worker",
+				Run:  func(context.Context) error { return nil },
+				Stop: func(context.Context) error { return context.Canceled },
+			},
+		},
+	})
+	if err == nil {
+		t.Fatal("Run = nil, want the failure of the stop functions")
+	}
+
+	var coded *codedError
+	if !errors.As(err, &coded) {
+		t.Fatalf("the error %q does not carry the code of the tool", err)
+	}
+	if coded.code != 3 {
+		t.Errorf("the code is %d, want %d", coded.code, 3)
+	}
+}
+
+// TestTheCodeOfARunnerThatFailsWithACancellationSurvives holds the same
+// promise for the runner path: the code of the tool wins over the
+// cancellation it holds.
+func TestTheCodeOfARunnerThatFailsWithACancellationSurvives(t *testing.T) {
+	err := Run(context.Background(), App{
+		Runners: []Runner{{
+			Name: "auth",
+			Run: func(context.Context) error {
+				return &codedError{
+					code: 3,
+					err:  fmt.Errorf("the token was refused: %w", context.Canceled),
+				}
+			},
+		}},
+	})
+	if err == nil {
+		t.Fatal("Run = nil, want the failure of the runner")
+	}
+
+	var coded *codedError
+	if !errors.As(err, &coded) {
+		t.Fatalf("the error %q does not carry the code of the tool", err)
+	}
+	if coded.code != 3 {
+		t.Errorf("the code is %d, want %d", coded.code, 3)
+	}
+}
+
+// TestTheSecondInterruptEndsTheProcess holds the promise of the doc of
+// SignalContext: the first signal asks the process to stop, and the second
+// one ends it. A shutdown can hang, and the operator has to be able to end
+// it.
+//
+// The test runs itself in a child process: the second interrupt would end
+// the test process otherwise.
+func TestTheSecondInterruptEndsTheProcess(t *testing.T) {
+	const (
+		childEnv     = "BASE_TEST_SECOND_INTERRUPT"
+		survivedCode = 3
+		noSignalCode = 4
+	)
+
+	if os.Getenv(childEnv) == "1" {
+		runTheSecondInterrupt(survivedCode, noSignalCode)
+		return
+	}
+
+	cmd := exec.Command(os.Args[0], "-test.run=TestTheSecondInterruptEndsTheProcess")
+	cmd.Env = append(os.Environ(), childEnv+"=1")
+
+	err := cmd.Run()
+
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) {
+		t.Fatalf("the child ended with %v, want it killed by the second interrupt", err)
+	}
+	switch exitErr.ExitCode() {
+	case survivedCode:
+		t.Fatal("the child survived the second interrupt")
+	case noSignalCode:
+		t.Skip("this platform cannot send an interrupt to itself")
+	}
+}
+
+// runTheSecondInterrupt sends two interrupts to the process and ends with a
+// code that says what happened.
+func runTheSecondInterrupt(survivedCode, noSignalCode int) {
+	ctx, stop := SignalContext(context.Background())
+
+	// The process ends here, so the handler is released on the way out.
+	exit := func(code int) {
+		stop()
+		os.Exit(code)
+	}
+
+	p, err := os.FindProcess(os.Getpid())
+	if err != nil {
+		exit(noSignalCode)
+	}
+	if err := p.Signal(os.Interrupt); err != nil {
+		exit(noSignalCode)
+	}
+
+	// The first signal asks the process to stop.
+	<-ctx.Done()
+
+	// The second one must end the process.
+	time.Sleep(200 * time.Millisecond)
+	if err := p.Signal(os.Interrupt); err != nil {
+		exit(noSignalCode)
+	}
+
+	// The process is still alive after the second interrupt.
+	time.Sleep(2 * time.Second)
+	exit(survivedCode)
 }
 
 // TestRunLogsTheErrorOfARunnerTheHardStopReleased covers the promise that

@@ -18,6 +18,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/inful/base/logging"
@@ -84,6 +85,7 @@ type Server struct {
 	listener net.Listener
 	shutdown time.Duration
 	done     chan struct{}
+	used     atomic.Bool
 }
 
 // New returns a server that serves handler on addr.
@@ -91,10 +93,18 @@ type Server struct {
 // The handler is served as it is. A server that wants the middleware of
 // the family wraps the handler with Chain first.
 //
+// The handler is required: a server without one serves the mux of the
+// process, and the routes another package registered are answered here.
+//
 // A nil logger means slog.Default.
 func New(logger *slog.Logger, addr string, handler http.Handler, opts Options) (*Server, error) {
 	if logger == nil {
 		logger = slog.Default()
+	}
+	if handler == nil {
+		// A server without a handler serves the mux of the process: the
+		// routes another package registered are answered here.
+		return nil, errors.New("server: the handler is required")
 	}
 
 	listener, err := net.Listen("tcp", addr)
@@ -136,8 +146,12 @@ func (s *Server) Addr() string {
 // The requests are children of the context, so a request in flight when
 // the context is done sees the cancellation.
 //
-// Run is called once, by the lifecycle.
+// Run is called once, by the lifecycle. A server that has run cannot run
+// again: the listener is closed when it stops.
 func (s *Server) Run(ctx context.Context) error {
+	if !s.used.CompareAndSwap(false, true) {
+		return errors.New("server: the server has already been run")
+	}
 	s.server.BaseContext = func(net.Listener) context.Context { return ctx }
 	defer close(s.done)
 
@@ -150,7 +164,10 @@ func (s *Server) Run(ctx context.Context) error {
 			shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.shutdown)
 			defer cancel()
 			if err := s.server.Shutdown(shutdownCtx); err != nil {
-				s.logger.Error("the server did not shut down cleanly",
+				// The requests in flight did not finish in time. The
+				// lifecycle stops the server the hard way then, and
+				// that is what the exit code is about.
+				s.logger.Warn("the requests in flight did not finish in time",
 					logging.Error(err),
 					slog.String("address", s.Addr()))
 			}

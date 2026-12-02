@@ -4,6 +4,7 @@ package server
 
 import (
 	"bytes"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -216,6 +217,41 @@ func TestTheResponseWriterRemembersTheFirstStatus(t *testing.T) {
 
 	if writer.status != http.StatusCreated {
 		t.Errorf("the status is %d, want %d", writer.status, http.StatusCreated)
+	}
+}
+
+func TestTheResponseWriterHijacksTheConnection(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	writer := &responseWriter{ResponseWriter: recorder, status: http.StatusOK}
+
+	// The recorder does not hold a connection, so the hijack is not
+	// supported. What matters is that the writer asks the server for it
+	// instead of hiding the ability.
+	conn, _, err := writer.Hijack()
+	if err == nil {
+		t.Fatal("the recorder hijacked a connection it does not have")
+	}
+	if conn != nil {
+		t.Error("the hijack returned a connection")
+	}
+	if !errors.Is(err, http.ErrNotSupported) {
+		t.Errorf("the error is %v, want %v", err, http.ErrNotSupported)
+	}
+}
+
+func TestTheResponseWriterReadsTheFileWithoutABuffer(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	writer := &responseWriter{ResponseWriter: recorder, status: http.StatusOK}
+
+	written, err := writer.ReadFrom(strings.NewReader("the file"))
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if written != int64(len("the file")) {
+		t.Errorf("written = %d, want %d", written, len("the file"))
+	}
+	if got := recorder.Body.String(); got != "the file" {
+		t.Errorf("the answer is %q, want %q", got, "the file")
 	}
 }
 
