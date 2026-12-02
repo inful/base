@@ -1,0 +1,189 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// Package server is the HTTP server of the family.
+//
+// The server takes an http.Handler: the router, the middleware and the
+// handlers are the project's own. What the server adds is the part every
+// service needs and no project should write again: the timeouts, the
+// graceful shutdown, and the shape the lifecycle expects of a runner.
+//
+// A server is a lifecycle.Runner: Run serves the requests until the
+// context is done, and Stop shuts the server down.
+package server
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"time"
+
+	"github.com/inful/base/logging"
+)
+
+// The defaults of the server. A timeout of zero means no timeout, so the
+// one that is off by default is off on purpose.
+const (
+	// defaultReadTimeout is how long the whole request, headers and body,
+	// may take to arrive.
+	defaultReadTimeout = 15 * time.Second
+
+	// defaultReadHeaderTimeout is how long the headers may take to
+	// arrive. It is the defence against a connection that opens and
+	// says nothing at all.
+	defaultReadHeaderTimeout = 5 * time.Second
+
+	// defaultIdleTimeout is how long a connection may stay open between
+	// two requests.
+	defaultIdleTimeout = 120 * time.Second
+
+	// defaultShutdownTimeout is how long the server gets to drain the
+	// requests in flight when the context is done.
+	defaultShutdownTimeout = 10 * time.Second
+)
+
+// Options are the settings of a Server. The zero value is a server with
+// the default timeouts.
+type Options struct {
+	// ReadTimeout is how long the whole request, headers and body, may
+	// take to arrive. The default is 15 seconds.
+	ReadTimeout time.Duration
+
+	// ReadHeaderTimeout is how long the headers may take to arrive. The
+	// default is 5 seconds.
+	ReadHeaderTimeout time.Duration
+
+	// WriteTimeout is how long the answer may take to write. It is off
+	// by default, because a handler that streams its answer would be cut
+	// off in the middle of it. A service whose handlers always answer at
+	// once should set it.
+	WriteTimeout time.Duration
+
+	// IdleTimeout is how long a connection may stay open between two
+	// requests. The default is 120 seconds.
+	IdleTimeout time.Duration
+
+	// ShutdownTimeout is how long the server gets to drain the requests
+	// in flight when the context is done. The default is 10 seconds.
+	ShutdownTimeout time.Duration
+}
+
+// Server is an HTTP server that fits the lifecycle contract.
+//
+// It is a lifecycle.Runner: Run serves the requests, Stop shuts the server
+// down and releases the requests in flight.
+//
+// The address is bound when the server is created, so a port that is
+// already taken is found out before the application starts, and the
+// caller knows the port even when it asked for port zero.
+type Server struct {
+	logger   *slog.Logger
+	server   *http.Server
+	listener net.Listener
+	shutdown time.Duration
+	done     chan struct{}
+}
+
+// New returns a server that serves handler on addr.
+//
+// The handler is served as it is. A server that wants the middleware of
+// the family wraps the handler with Chain first.
+//
+// A nil logger means slog.Default.
+func New(logger *slog.Logger, addr string, handler http.Handler, opts Options) (*Server, error) {
+	if logger == nil {
+		logger = slog.Default()
+	}
+
+	listener, err := net.Listen("tcp", addr)
+	if err != nil {
+		// The address is taken. The server cannot start, and the caller
+		// finds out now instead of after the rest of the application is
+		// up.
+		return nil, fmt.Errorf("the address %s: %w", addr, err)
+	}
+
+	return &Server{
+		logger:   logger,
+		listener: listener,
+		shutdown: firstNonZero(opts.ShutdownTimeout, defaultShutdownTimeout),
+		done:     make(chan struct{}),
+		server: &http.Server{
+			Addr:              listener.Addr().String(),
+			Handler:           handler,
+			ReadTimeout:       firstNonZero(opts.ReadTimeout, defaultReadTimeout),
+			ReadHeaderTimeout: firstNonZero(opts.ReadHeaderTimeout, defaultReadHeaderTimeout),
+			WriteTimeout:      opts.WriteTimeout,
+			IdleTimeout:       firstNonZero(opts.IdleTimeout, defaultIdleTimeout),
+		},
+	}, nil
+}
+
+// Addr is the address the server listens on. It is the address that was
+// asked for, with the port that was picked when the address asked for port
+// zero.
+func (s *Server) Addr() string {
+	return s.listener.Addr().String()
+}
+
+// Run serves the requests until the server is closed.
+//
+// It is a lifecycle.Runner.Run: it returns when the server is closed, and
+// a server that was closed on purpose is not a failure.
+//
+// The requests are children of the context, so a request in flight when
+// the context is done sees the cancellation.
+//
+// Run is called once, by the lifecycle.
+func (s *Server) Run(ctx context.Context) error {
+	s.server.BaseContext = func(net.Listener) context.Context { return ctx }
+	defer close(s.done)
+
+	go func() {
+		select {
+		case <-ctx.Done():
+			// The context is done, so the shutdown needs a new one: it
+			// has to be allowed to finish, and it must not inherit the
+			// cancellation.
+			shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.shutdown)
+			defer cancel()
+			if err := s.server.Shutdown(shutdownCtx); err != nil {
+				s.logger.Error("the server did not shut down cleanly",
+					logging.Error(err),
+					slog.String("address", s.Addr()))
+			}
+		case <-s.done:
+		}
+	}()
+
+	if err := s.server.Serve(s.listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return fmt.Errorf("the server on %s: %w", s.Addr(), err)
+	}
+	return nil
+}
+
+// Stop shuts the server down and waits for the requests in flight to
+// finish.
+//
+// It is a lifecycle.Runner.Stop: it releases what the server holds and
+// unblocks Run. The context is the deadline of the shutdown: when it is
+// done, the requests in flight are cut off and the error says so.
+//
+// Stop is safe to call more than once, and safe to call while Run is
+// executing.
+func (s *Server) Stop(ctx context.Context) error {
+	if err := s.server.Shutdown(ctx); err != nil {
+		return fmt.Errorf("the server on %s: %w", s.Addr(), err)
+	}
+	return nil
+}
+
+// firstNonZero returns the first value that is not zero, or the second one.
+func firstNonZero(first, second time.Duration) time.Duration {
+	if first != 0 {
+		return first
+	}
+	return second
+}

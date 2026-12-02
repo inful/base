@@ -17,10 +17,12 @@ Why it is shaped this way is in [ARCHITECTURE.md](ARCHITECTURE.md).
 | `base/logging` | builds the `slog` logger, fixes the field names | none |
 | `base/lifecycle` | signal-aware context, concurrent supervision, ordered shutdown | `golang.org/x/sync` |
 | `base/cli` | the kong command line: standard flags, env vars, exit codes, `.env` | `kong`, `godotenv`, `base/lifecycle` |
+| `base/server` | the HTTP server: the timeouts, the shutdown, the middleware | `base/logging` |
 
 `logging` depends on nothing outside the standard library, so a library
 project can take it without pulling kong or godotenv into its dependency
-graph.
+graph. `server` depends on `logging` and the standard library, so it can
+be taken as well.
 
 ## The standard
 
@@ -203,6 +205,53 @@ its own, where it releases what the runner holds.
 
 The runners are stopped in the reverse of the order they are listed in, so
 put what has to die first at the end of the list.
+
+## server
+
+The server takes an `http.Handler`: the router, the middleware and the
+handlers are the project's own. What the server adds is the part every
+service needs and no project should write again — the timeouts, the
+graceful shutdown, and the shape the lifecycle expects of a runner.
+
+```go
+mux := http.NewServeMux()
+mux.HandleFunc("GET /health", health)
+
+srv, err := server.New(logger, ":8080", server.Chain(logger)(mux), server.Options{})
+if err != nil {
+	return err
+}
+
+err = lifecycle.Run(cmd.Ctx, lifecycle.App{
+	Logger:  cmd.Logger,
+	Runners: []lifecycle.Runner{{Name: "http", Run: srv.Run, Stop: srv.Stop}},
+})
+```
+
+The server is a runner of the lifecycle: `Run` serves the requests until
+the context is done, and `Stop` shuts the server down and releases the
+requests in flight.
+
+The address is bound when the server is created, so a port that is already
+taken is found out before the application starts, and the caller knows the
+port even when it asked for port zero.
+
+The timeouts are the defaults of the server: 15 seconds for the request,
+5 seconds for the headers, 120 seconds for a connection that stays idle.
+The timeout for the answer is off, because a handler that streams its
+answer would be cut off in the middle of it.
+
+The middleware is a plain `func(http.Handler) http.Handler`, so a router
+that takes its own middleware, chi for instance, can use it as well:
+
+```go
+router.Use(server.Chain(logger))
+```
+
+`Chain` gives the request an ID, logs it with the field names of
+`logging`, and turns a panic in a handler into a 500. The middlewares are
+also there on their own: `server.Logging`, `server.Recover` and
+`server.RequestID`.
 
 ## Composing them
 

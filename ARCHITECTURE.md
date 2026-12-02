@@ -21,9 +21,10 @@ every tool.
 | Decision | Choice | Why |
 |---|---|---|
 | Shape | A kit of small packages **plus** one `Run` helper | A one-shot CLI needs the logger and the command line; a server needs the supervision as well. Neither should have to drag in the other. |
-| Packages | `logging`, `lifecycle`, `cli` | One concern each. `logging` depends on nothing outside the standard library, so a pure library project can take it without pulling kong or godotenv into its dependency graph. |
+| Packages | `logging`, `lifecycle`, `cli`, `server` | One concern each. `logging` depends on nothing outside the standard library, so a pure library project can take it without pulling kong or godotenv into its dependency graph. `server` depends on `logging` and the standard library, so it can be taken as well. |
 | Logging library | The standard `log/slog` | It is already what every project uses. There is no logrus or zap anywhere in the family. |
 | Router | None — an HTTP server takes an `http.Handler` | One project uses chi, two use `net/http`. A library that picks the router picks a fight with the project. |
+| The HTTP server | `base/server`, a runner of the lifecycle | Three projects had three HTTP stacks: three copies of the timeouts, three copies of the graceful shutdown and three copies of the same middleware. The server takes the handler, leaves the router to the project, and is a `lifecycle.Runner`: `Run` serves the requests until the context is done, `Stop` shuts the server down. |
 | An unknown log format or level | An **error**, not a silent fallback | A typo in `LOG_FORMAT` must not quietly change the shape of a running service's output. An empty value is not a wrong value: it means `text` and `info`, and neither the case of the value nor the spaces around it matter. |
 | The exit codes | The table `mreview` and `repo-mr-file` already agreed on | Two projects in the family had already converged on the same numbers. `base` keeps them and adds `1 = usage`. |
 | The logging options | `cli.Globals` is embedded in the root command struct | kong fills the globals in the struct it parses. A copy in a subcommand is filled instead of the one the logger is built from, and the options are ignored without a word. `Parse` notices that and says so. |
@@ -96,6 +97,15 @@ Every one of these is a decision, not an oversight.
   with the same `-X` path, so a release pipeline needs no per-tool
   override. A tool that computes its version at run time puts it in
   `cli.App.Version`.
+- The address of a server is bound when the server is created, so a port
+  that is taken is found out before the application starts. A server that
+  is never run must be stopped, or the address stays taken.
+- The timeout for the answer of a server is off. A handler that streams
+  its answer would be cut off in the middle of it, and a service whose
+  handlers always answer at once should set `Options.WriteTimeout`.
+- The request that is in flight when the context of a server is done is
+  cancelled with it. A handler that has to finish its work anyway has to
+  ignore the cancellation of its own context.
 - `lifecycle.Run` needs a context that can be cancelled. Nothing happens
   until it is done: a context that is never cancelled never asks the
   runners to stop.
