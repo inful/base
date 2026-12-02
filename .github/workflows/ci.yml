@@ -81,7 +81,7 @@ jobs:
         # The release config is only used at tag time, so nothing else in
         # this file would notice that it went wrong. This checks it on
         # every push instead.
-        uses: goreleaser/goreleaser-action@e435ccd777264be153ace6237001ef4d979d3a7a # v6
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           # The same version the release workflow runs.
           version: v2.20.3
