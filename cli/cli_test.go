@@ -788,6 +788,33 @@ func TestTheCommandThatPanicsIsAFailureOfTheTool(t *testing.T) {
 	}
 }
 
+// TestGlobalsInFindsTheCopyInTheRoot holds the promise of the globals
+// lookup: the copy that kong fills is the one in the root command struct,
+// and a target that has no globals is refused.
+func TestGlobalsInFindsTheCopyInTheRoot(t *testing.T) {
+	var c testCLI
+	globals, err := globalsIn(&c)
+	if err != nil {
+		t.Fatalf("globalsIn: %v", err)
+	}
+	if globals != &c.Globals {
+		t.Error("the copy that was found is not the one in the struct")
+	}
+
+	for name, target := range map[string]any{
+		"no target":                       nil,
+		"a nil pointer":                   (*testCLI)(nil),
+		"not a pointer":                   testCLI{},
+		"a pointer to no struct":          new(int),
+		"a struct without the globals":    struct{ Config string }{},
+		"a field that is not the globals": struct{ Globals string }{},
+	} {
+		if _, err := globalsIn(target); err == nil {
+			t.Errorf("globalsIn accepted %s", name)
+		}
+	}
+}
+
 func TestParseReportsAnEnvFileThatCannotBeParsed(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
