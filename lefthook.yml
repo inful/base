@@ -1,7 +1,18 @@
 # yaml-language-server: $schema=https://lefthook.dev/schema.json
 #
 # ─── Canonical consumer lefthook.yml ───────────────────────────────────────
-# Centralized config imported from github.com/inful/lefthooks@v0.5.0.
+# Centralized config imported from github.com/inful/lefthooks.
+#
+# The remote is pinned by the tag, and the reusable workflow of
+# .github/workflows/lefthook-validate.yml is pinned by the commit of the
+# same tag: GitHub needs a commit, because a tag can be moved, and
+# lefthook needs a tag, because it clones the remote with --branch and a
+# commit is not a branch.
+#
+# The two pins have to be the same version. Dependabot moves the one of
+# the workflow and knows nothing about a git remote, so
+# scripts/check-pins.sh is what holds them together: the CI fails when
+# they are not the same version.
 #
 # Shared hooks include gofmt, go vet, golangci-lint, go test -race,
 # govulncheck, markdownlint, conventional-commit checks,

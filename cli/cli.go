@@ -223,10 +223,11 @@ var errGlobalsNotFound = errors.New("cli: the globals are not in the command lin
 // and description, the version and the environment variable prefix, and
 // binds the context the commands receive.
 //
-// The environment variables of the logging options are put in the shape
-// the command line accepts before it reads them: an empty value means
-// the default, and neither the case of the value nor the spaces around
-// it matter.
+// The environment variables of the logging options are checked before the
+// command line is read: an empty value means the default, and neither
+// the case of the value nor the spaces around it matter. The environment
+// of the process is not changed: the value is put in the shape the logger
+// reads on the globals, after the parse.
 //
 // The flag of a logging option is read the same way: an empty value
 // means the default, the case of the value and the spaces around it do
@@ -296,12 +297,12 @@ func Parse(args []string, target any, app App) (*Command, error) {
 	}
 	loadEnv(app.Name, files, stderr)
 
-	// The environment is read the way the logger reads it: an empty
+	// The environment is checked the way the logger reads it: an empty
 	// value is not a wrong value, it means the default, and neither the
-	// case of the value nor the spaces around it matter. kong refuses
-	// all three, so the variables are put in the shape it accepts before
-	// the parse.
-	if err := normaliseEnv(app.EnvPrefix); err != nil {
+	// case of the value nor the spaces around it matter. The environment
+	// of the process is not touched: the value is put in the shape the
+	// logger reads on the globals, after the parse.
+	if err := checkEnv(app.EnvPrefix); err != nil {
 		// The fault is in the configuration of the tool, not in the
 		// command line of the user: the exit code is the one of a broken
 		// configuration, and the help is not offered for a problem the
@@ -569,49 +570,37 @@ func loadEnv(name string, files []string, stderr io.Writer) {
 	}
 }
 
-// normaliseEnv puts the environment variables of the logging options in
-// the shape the command line accepts, and checks them.
+// checkEnv checks the environment variables of the logging options.
 //
-// The environment is read the way the logger reads it: an empty value is
-// not a wrong value, it means the default, and neither the case of the
-// value nor the spaces around it matter. kong refuses all three, so the
-// variables are put in the shape it accepts before the parse.
+// The value is read the way the logger reads it: an empty value is not a
+// wrong value, it means the default, and neither the case of the value
+// nor the spaces around it matter.
 //
 // A value that is not a level or a format the logger knows is a fault in
 // the configuration of the tool, not in the command line of the user.
 //
-// This touches the environment of the process, like the .env files do.
-func normaliseEnv(prefix string) error {
+// The environment of the process is not touched: the value is put in the
+// shape the logger reads on the globals, after the parse.
+func checkEnv(prefix string) error {
 	for _, v := range []struct {
 		name  string
-		check func(string) (string, error)
+		check func(string) error
 	}{
-		{prefix + logLevelEnv, func(s string) (string, error) {
-			level, err := logging.ParseLevel(s)
-			return string(level), err
+		{prefix + logLevelEnv, func(s string) error {
+			_, err := logging.ParseLevel(s)
+			return err
 		}},
-		{prefix + logFormatEnv, func(s string) (string, error) {
-			format, err := logging.ParseFormat(s)
-			return string(format), err
+		{prefix + logFormatEnv, func(s string) error {
+			_, err := logging.ParseFormat(s)
+			return err
 		}},
 	} {
 		value, ok := os.LookupEnv(v.name)
 		if !ok {
 			continue
 		}
-		// A value that holds only spaces is the same thing as an empty
-		// one: the default. kong refuses a variable that exists with an
-		// empty value, so the variable is taken out of the way.
-		if strings.TrimSpace(value) == "" {
-			_ = os.Unsetenv(v.name)
-			continue
-		}
-		norm, err := v.check(value)
-		if err != nil {
+		if err := v.check(value); err != nil {
 			return fmt.Errorf("%s: %w", v.name, err)
-		}
-		if norm != value {
-			_ = os.Setenv(v.name, norm)
 		}
 	}
 	return nil

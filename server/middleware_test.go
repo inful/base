@@ -3,9 +3,12 @@
 package server
 
 import (
+	"bufio"
 	"bytes"
 	"errors"
+	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -87,6 +90,55 @@ func TestLoggingLogsTheStatusOfTheAnswer(t *testing.T) {
 	}
 }
 
+// TestTheAccessLogSaysTheStatusTheClientSaw holds the promise of the
+// access log: the status it says is the status the client saw.
+//
+// An answer that is written without a status has the status 200, and a
+// status that comes after the answer has started is not the status of
+// the client: the client has the 200.
+func TestTheAccessLogSaysTheStatusTheClientSaw(t *testing.T) {
+	cases := []struct {
+		name  string
+		write func(http.ResponseWriter)
+		want  string
+	}{
+		{
+			name:  "the answer is written without a status",
+			write: func(w http.ResponseWriter) { _, _ = io.WriteString(w, "the answer") },
+			want:  "status=200",
+		},
+		{
+			name: "the status comes after the answer",
+			write: func(w http.ResponseWriter) {
+				_, _ = io.WriteString(w, "the answer")
+				w.WriteHeader(http.StatusInternalServerError)
+			},
+			want: "status=200",
+		},
+		{
+			name:  "the status comes first",
+			write: func(w http.ResponseWriter) { w.WriteHeader(http.StatusCreated) },
+			want:  "status=201",
+		},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			logger, buf := testLogger()
+
+			handler := Logging(logger)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				c.write(w)
+			}))
+
+			handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
+
+			if !strings.Contains(buf.String(), c.want) {
+				t.Errorf("the log line %q does not have %q", buf.String(), c.want)
+			}
+		})
+	}
+}
+
 func TestRecoverTurnsAPanicIntoAFiveHundred(t *testing.T) {
 	logger, buf := testLogger()
 
@@ -117,6 +169,59 @@ func TestRecoverLetsTheOtherRequestsThrough(t *testing.T) {
 
 	if recorder.Code != http.StatusOK {
 		t.Errorf("the status is %d, want %d", recorder.Code, http.StatusOK)
+	}
+}
+
+// TestTheChainAbortsTheRequestWhenThePanicComesAfterTheAnswer holds the
+// promise of the panic recovery: an answer that has started cannot be
+// changed, so the connection is aborted instead of writing a second
+// answer into the first one.
+func TestTheChainAbortsTheRequestWhenThePanicComesAfterTheAnswer(t *testing.T) {
+	logger, buf := testLogger()
+
+	handler := Chain(logger)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "half an answer")
+		panic("the handler is broken")
+	}))
+
+	recorder := httptest.NewRecorder()
+	func() {
+		defer func() {
+			r := recover()
+			err, ok := r.(error)
+			if !ok || !errors.Is(err, http.ErrAbortHandler) {
+				t.Errorf("the panic is %v, want %v", r, http.ErrAbortHandler)
+			}
+		}()
+		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/", nil))
+	}()
+
+	if got := recorder.Body.String(); got != "half an answer" {
+		t.Errorf("the answer is %q, want the body the handler wrote", got)
+	}
+	if !strings.Contains(buf.String(), "the handler is broken") {
+		t.Errorf("the log line %q does not have the panic", buf.String())
+	}
+}
+
+// TestTheClientDoesNotGetAWholeAnswerFromAPanickingHandler is the same
+// promise seen from the client: the request fails, it does not end with a
+// body that is half an answer.
+func TestTheClientDoesNotGetAWholeAnswerFromAPanickingHandler(t *testing.T) {
+	logger, _ := testLogger()
+	srv := httptest.NewServer(Chain(logger)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "half an answer")
+		panic("the handler is broken")
+	})))
+	defer srv.Close()
+
+	resp, err := http.Get(srv.URL)
+	if err == nil {
+		_, err = io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+	}
+	if err == nil {
+		t.Fatal("the client got a whole answer")
 	}
 }
 
@@ -257,7 +362,65 @@ func TestTheResponseWriterHijacksTheConnection(t *testing.T) {
 	}
 }
 
-func TestTheResponseWriterReadsTheFileWithoutABuffer(t *testing.T) {
+// capableWriter is a writer with the two abilities the writer of the
+// server has and the writer of an HTTP/2 answer does not: the connection
+// can be taken over and a file can be read without a buffer in between.
+type capableWriter struct {
+	header   http.Header
+	body     bytes.Buffer
+	hijacked bool
+	readFrom bool
+}
+
+func (w *capableWriter) Header() http.Header { return w.header }
+
+func (w *capableWriter) Write(b []byte) (int, error) { return w.body.Write(b) }
+
+func (w *capableWriter) WriteHeader(int) {}
+
+func (w *capableWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	w.hijacked = true
+	return nil, nil, nil
+}
+
+func (w *capableWriter) ReadFrom(r io.Reader) (int64, error) {
+	w.readFrom = true
+	return io.Copy(&w.body, r)
+}
+
+// TestTheResponseWriterUsesTheAbilitiesOfTheWriterOfTheServer holds the
+// two abilities the wrapper hands over: the connection and the file.
+//
+// A writer that cannot do them gets the error of the server, and a file
+// is copied through a buffer. Both answers are right, and the wrapper
+// must not hide the abilities the writer has.
+func TestTheResponseWriterUsesTheAbilitiesOfTheWriterOfTheServer(t *testing.T) {
+	server := &capableWriter{header: http.Header{}}
+	writer := &responseWriter{ResponseWriter: server, status: http.StatusOK}
+
+	if _, _, err := writer.Hijack(); err != nil {
+		t.Fatalf("hijack: %v", err)
+	}
+	if !server.hijacked {
+		t.Error("the wrapper did not take the connection over")
+	}
+
+	written, err := writer.ReadFrom(strings.NewReader("the file"))
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if written != int64(len("the file")) {
+		t.Errorf("written = %d, want %d", written, len("the file"))
+	}
+	if !server.readFrom {
+		t.Error("the wrapper did not read the file without a buffer")
+	}
+}
+
+// TestTheResponseWriterCopiesTheFileWhenTheServerCannotReadFromIt covers
+// the other half: a writer that cannot read from gets the file through a
+// buffer.
+func TestTheResponseWriterCopiesTheFileWhenTheServerCannotReadFromIt(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	writer := &responseWriter{ResponseWriter: recorder, status: http.StatusOK}
 

@@ -49,6 +49,10 @@ Env      $<APP>_LOG_LEVEL      same values as --log-level, in any case
          help is not offered. On the command line it is a command line
          the user got wrong: the process exits with 1.
 
+         The library reads the environment, it does not write it: the
+         value it uses is put in the shape the logger reads on the
+         globals, and the variable of the process is left as it is.
+
 Order    flag > environment > .env.local > .env > default
 
          The .env files are read from the working directory, and they
@@ -241,6 +245,11 @@ err = lifecycle.Run(cmd.Ctx, lifecycle.App{
 The server is a runner of the lifecycle: `Run` serves the requests until
 the context is done, and `Stop` shuts the server down and releases the
 requests in flight.
+
+The drain has **one** deadline, the one the `Stop` function is given. The
+server has no deadline of its own, so the drain cannot fail before the
+deadline of the caller, and the failure is the one the caller reports:
+the log and the exit code say the same thing.
 
 The address is bound when the server is created, so a port that is already
 taken is found out before the application starts, and the caller knows the

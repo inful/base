@@ -164,9 +164,6 @@ func TestParseAcceptsALoggingVariableWithSpacesAroundIt(t *testing.T) {
 // TestParseAcceptsALoggingVariableWithOnlySpaces covers the last half
 // of the rule of the family: a value that holds only spaces is the same
 // thing as an empty one, it means the default.
-//
-// kong refuses a variable that exists with an empty value, so the
-// variable is taken out of the way before the parse.
 func TestParseAcceptsALoggingVariableWithOnlySpaces(t *testing.T) {
 	t.Setenv("TESTTOOL_LOG_LEVEL", "   ")
 	t.Setenv("TESTTOOL_LOG_FORMAT", "\t\n ")
@@ -189,9 +186,6 @@ func TestParseAcceptsALoggingVariableWithOnlySpaces(t *testing.T) {
 
 // TestParseAcceptsAnEmptyLoggingVariable covers the rule of the family:
 // an empty value is not a wrong value, it means the default.
-//
-// kong refuses an empty value, so the variable is taken out of the way
-// before the parse.
 func TestParseAcceptsAnEmptyLoggingVariable(t *testing.T) {
 	t.Setenv("TESTTOOL_LOG_LEVEL", "")
 	t.Setenv("TESTTOOL_LOG_FORMAT", "")
@@ -220,6 +214,12 @@ func TestParseAcceptsAnEmptyLoggingVariableInAFile(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte("TESTTOOL_LOG_LEVEL=\nTESTTOOL_LOG_FORMAT=\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// The file puts the variables in the environment of the process, and
+	// nothing removes them again. The cleanup does, so the next test does
+	// not see what this one left behind.
+	for _, name := range []string{"TESTTOOL_LOG_LEVEL", "TESTTOOL_LOG_FORMAT"} {
+		t.Cleanup(func() { _ = os.Unsetenv(name) })
+	}
 
 	var c testCLI
 	var stdout, stderr strings.Builder
@@ -231,6 +231,42 @@ func TestParseAcceptsAnEmptyLoggingVariableInAFile(t *testing.T) {
 
 	if c.LogLevel != "info" {
 		t.Errorf("LogLevel = %q, want %q", c.LogLevel, "info")
+	}
+	if c.LogFormat != "text" {
+		t.Errorf("LogFormat = %q, want %q", c.LogFormat, "text")
+	}
+}
+
+// TestParseDoesNotChangeTheEnvironmentOfTheProcess holds the promise of
+// the environment: the library reads the variables of the logging
+// options, it does not write them.
+//
+// The variables used to be put in the shape the logger reads, in the
+// environment of the process: LOG_LEVEL=DEBUG became LOG_LEVEL=debug, and
+// an empty one was taken out of the way. Every child process inherited
+// the change.
+func TestParseDoesNotChangeTheEnvironmentOfTheProcess(t *testing.T) {
+	t.Setenv("TESTTOOL_LOG_LEVEL", "DEBUG")
+	t.Setenv("TESTTOOL_LOG_FORMAT", "")
+
+	var c testCLI
+	var stdout, stderr strings.Builder
+	cmd, err := parse(t, nil, &c, &stdout, &stderr)
+	if err != nil {
+		t.Fatalf("Parse: %v (stderr: %s)", err, stderr.String())
+	}
+	defer cmd.Stop()
+
+	if got := os.Getenv("TESTTOOL_LOG_LEVEL"); got != "DEBUG" {
+		t.Errorf("TESTTOOL_LOG_LEVEL = %q, want %q: the environment is the one the application gave", got, "DEBUG")
+	}
+	if _, ok := os.LookupEnv("TESTTOOL_LOG_FORMAT"); !ok {
+		t.Error("the empty variable was taken out of the environment")
+	}
+
+	// The globals hold the value in the shape the logger reads.
+	if c.LogLevel != "debug" {
+		t.Errorf("LogLevel = %q, want %q", c.LogLevel, "debug")
 	}
 	if c.LogFormat != "text" {
 		t.Errorf("LogFormat = %q, want %q", c.LogFormat, "text")
