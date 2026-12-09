@@ -17,6 +17,6 @@ on:
 
 jobs:
   validate:
-    uses: inful/lefthooks/.github/workflows/consumer-validate.yml@74a4b6ac3340a4b5e9cc15aff54c70eed585de9b # v0.5.0
+    uses: inful/lefthooks/.github/workflows/consumer-validate.yml@e195a415d19b381ded1b9ae67acd0a199668ee6d # v0.8.0
     # When the consumer bumps to a newer inful/lefthooks tag, update
     # both this ref AND the ref in lefthook.yml.
